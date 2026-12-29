@@ -1,3 +1,4 @@
+import Combine
 import Network
 import SwiftUI
 
@@ -12,6 +13,13 @@ enum Action { case check, enable, off, adopt, repair }
     @Published var busy = false
     @Published var checking = false
     var updating: Bool { busy || checking }
+    @Published var confirm = false
+    @Published var repairPrompt = false
+    private var observers = Set<AnyCancellable>()
+    var bypass: BypassStatus { BypassStatus(report: report, selected: selected, owned: owned) }
+    var canEnable: Bool { !updating && !confirm && !repairPrompt && bypass.canEnable }
+    var canDisable: Bool { !updating && !confirm && !repairPrompt && bypass.canDisable }
+
     private var lastCheckError = ""
     @Published var message = ""
     @Published var changed = false
@@ -26,6 +34,16 @@ enum Action { case check, enable, off, adopt, repair }
             Task { @MainActor [weak self] in self?.refresh() }
         }
         monitor.start(queue: DispatchQueue(label: "WiFiRoute.path"))
+        // Keep the network state current even with no open windows.
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refresh() }
+            .store(in: &observers)
+        Timer.publish(every: 10, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in
+                guard let self, !self.confirm, !self.repairPrompt, !self.updating else { return }
+                self.update()
+            }.store(in: &observers)
     }
     deinit { monitor.cancel() }
     func refresh() {
@@ -169,10 +187,8 @@ struct VersionFooter: View {
     }
 }
 struct Panel: View {
-    @StateObject var m = Model()
-    @State var repairPrompt = false
+    @ObservedObject var m: Model
     @State var entry = ""
-    @State var confirm = false
     @Environment(\.accessibilityReduceTransparency) var reduced
     var name: String { routeHost(entry) }
     func addSite() {
@@ -190,12 +206,12 @@ struct Panel: View {
                 m.update(.off)
             } label: {
                 Label("Вернуть обычный маршрут", systemImage: "arrow.uturn.backward")
-            }.disabled(m.owned.isEmpty || m.checking)
+            }.disabled(!m.canDisable)
             Button {
                 m.update(.enable)
             } label: {
                 Label("Применить через Wi-Fi", systemImage: "wifi")
-            }.buttonStyle(.borderedProminent).disabled(m.checking || m.selected.isEmpty || !m.report.canApply)
+            }.buttonStyle(.borderedProminent).disabled(!m.canEnable)
         }.controlSize(.large)
     }
     @available(macOS 26.0, *)
@@ -206,13 +222,13 @@ struct Panel: View {
                     m.update(.off)
                 } label: {
                     Label("Вернуть обычный маршрут", systemImage: "arrow.uturn.backward")
-                }.buttonStyle(.glass).disabled(m.owned.isEmpty || m.checking)
+                }.buttonStyle(.glass).disabled(!m.canDisable)
                 Button {
                     m.update(.enable)
                 } label: {
                     Label("Применить через Wi-Fi", systemImage: "wifi")
                 }.buttonStyle(.glassProminent).tint(.blue)
-                    .disabled(m.checking || m.selected.isEmpty || !m.report.canApply)
+                    .disabled(!m.canEnable)
             }
         }.controlSize(.large)
     }
@@ -321,8 +337,8 @@ struct Panel: View {
                     Label("Устаревший шлюз Wi-Fi", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
                     Spacer()
-                    Button("Обновить маршруты") { repairPrompt = true }.disabled(m.checking)
-                        .alert("Обновить шлюз и взять маршруты под управление?", isPresented: $repairPrompt) {
+                    Button("Обновить маршруты") { m.repairPrompt = true }.disabled(m.checking)
+                        .alert("Обновить шлюз и взять маршруты под управление?", isPresented: $m.repairPrompt) {
                             Button("Обновить") { m.update(.repair) }
                             Button("Отмена", role: .cancel) {}
                         } message: {
@@ -406,9 +422,9 @@ struct Panel: View {
             }.frame(minHeight: 120)
             if !m.report.candidates.isEmpty {
                 Button("Взять под управление временные маршруты (\(m.report.candidates.count))") {
-                    confirm = true
+                    m.confirm = true
                 }.disabled(m.checking)
-                    .alert("Разрешить последующее удаление этих маршрутов?", isPresented: $confirm) {
+                    .alert("Разрешить последующее удаление этих маршрутов?", isPresented: $m.confirm) {
                         Button("Взять под управление") { m.update(.adopt) }
                         Button("Отмена", role: .cancel) {}
                     } message: {
@@ -416,7 +432,7 @@ struct Panel: View {
                     }
             }
             HStack(alignment: .bottom, spacing: 16) {
-                Text("Проверка при смене сети и каждые 10 секунд. Закрытие окна не снимает маршруты.").font(
+                Text("Проверка при смене сети и каждые 10 секунд. После закрытия окна управление останется в строке меню.").font(
                     .caption
                 ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -450,12 +466,7 @@ struct Panel: View {
                 }
             }
             .disabled(m.busy)
-            .onAppear { m.update() }
-            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification))
-        { _ in m.refresh() }
-            .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in
-                if !confirm && !repairPrompt && !m.updating { m.update() }
-            }
+            .onAppear { if !m.updating { m.update() } }
     }
 }
 // macOS restores the previous frame before applying a scene's default size.
@@ -491,9 +502,21 @@ private struct WindowFit: NSViewRepresentable {
     func updateNSView(_ nsView: Anchor, context: Context) {}
 }
 
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
 @main struct WiFiRoute: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var model = Model()
+
     var body: some Scene {
-        Window("WiFiRoute", id: "main") { Panel().background(WindowFit()) }
+        Window("WiFiRoute", id: "main") { Panel(m: model).background(WindowFit()) }
             .defaultSize(WindowFit.preferred)
+        MenuBarExtra {
+            RouteMenu(m: model)
+        } label: {
+            Image(nsImage: OrbitMark.image).accessibilityLabel("WiFiRoute")
+        }.menuBarExtraStyle(.window)
     }
 }

@@ -423,3 +423,47 @@ func routeHost(_ input: String) -> String {
     if host.hasSuffix(".") { host.removeLast() }
     return valid(host) ? host : ""
 }
+
+// The status reflects the routing table, not just the saved checkboxes.
+struct BypassStatus {
+    enum State { case unknown, empty, off, active, partial, external, review }
+    let state: State
+    let canEnable: Bool
+    let canDisable: Bool
+    let activeCount: Int
+    let selectedCount: Int
+
+    init(report: Report, selected: Set<String>, owned: Set<Route>) {
+        selectedCount = selected.count
+        activeCount = report.exceptions.intersection(selected).count
+        canDisable = !owned.isEmpty
+        canEnable = report.summary.ready && !selected.isEmpty && report.canApply
+        if !report.summary.ready {
+            state = .unknown
+        } else if report.failed || !report.repairs.isEmpty || !report.staleSites.isDisjoint(with: selected) {
+            state = .review
+        } else if report.exceptions.isEmpty {
+            if !owned.isEmpty { state = .review }
+            else { state = selected.isEmpty ? .empty : .off }
+        } else if owned.isEmpty {
+            state = .external
+        } else if activeCount != selectedCount || !report.partial.isDisjoint(with: selected)
+                    || !report.exceptions.isSubset(of: selected) {
+            state = .partial
+        } else {
+            state = .active
+        }
+    }
+
+    var title: String {
+        switch state {
+        case .unknown: return "Нет данных о сети"
+        case .empty: return "Сайты не выбраны"
+        case .off: return "Обход выключен"
+        case .active: return "Обход включён"
+        case .partial: return "Частичный обход"
+        case .external: return "Внешние маршруты"
+        case .review: return "Проверьте маршруты"
+        }
+    }
+}

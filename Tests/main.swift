@@ -39,3 +39,30 @@ precondition(report.canApply)
 report.failed = true
 precondition(!report.canApply)
 print("OK · маршруты, VPN, DNS и ввод адресов")
+
+// The menu and main window must agree without changing the Mac's routing table.
+let site: Set<String> = ["example.org"]
+var menuReport = Report()
+menuReport.summary = vpn
+func menu(_ selected: Set<String> = site) -> BypassStatus {
+    BypassStatus(report: menuReport, selected: selected, owned: menuReport.existing)
+}
+precondition(menu([]).state == .empty && !menu([]).canEnable && !menu([]).canDisable)
+menuReport.wanted = [a]
+precondition(menu().state == .off && menu().canEnable && !menu().canDisable)
+menuReport.existing = [a]
+menuReport.exceptions = site
+precondition(menu().state == .active && !menu().canEnable && menu().canDisable)
+precondition(menu().activeCount == 1 && menu().selectedCount == 1)
+precondition(menu(["example.org", "example.net"]).state == .partial)
+menuReport.staleSites = site
+menuReport.repairs.insert(Repair(old: a, new: changed))
+precondition(menu().state == .review && !menu().canEnable && menu().canDisable)
+menuReport = Report()
+menuReport.summary = vpn
+menuReport.exceptions = site
+menuReport.external = true
+precondition(menu().state == .external && !menu().canDisable)
+menuReport.failed = true
+precondition(menu().state == .review && !menu().canEnable)
+print("OK · меню WiFiRoute, включение, отключение, внешние маршруты и смена сети")
