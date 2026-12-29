@@ -216,6 +216,11 @@ struct Panel: View {
             }
         }.controlSize(.large)
     }
+    private var siteListHeight: CGFloat {
+        // Leave room for the divider and the bottom edge of the final row.
+        max(94, CGFloat(m.names.count) * 46 + 2)
+    }
+
     func row(_ n: String) -> some View {
         let state = m.report.status[n] ?? "Проверка…"
         let stale = m.report.staleSites.contains(n)
@@ -353,7 +358,11 @@ struct Panel: View {
                     }
                     if m.names.isEmpty { Text("Добавьте первый сайт").foregroundStyle(.secondary).padding() }
                 }
-            }.frame(minHeight: min(190, max(94, CGFloat(m.names.count) * 46 + 2)), maxHeight: 210).background(
+            }.frame(
+                minHeight: min(186, siteListHeight),
+                idealHeight: siteListHeight,
+                maxHeight: siteListHeight
+            ).background(
                 Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 18)
             ).overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.10)))
             HStack {
@@ -394,7 +403,7 @@ struct Panel: View {
                         Text(line).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }.frame(minHeight: 100)
+            }.frame(minHeight: 120)
             if !m.report.candidates.isEmpty {
                 Button("Взять под управление временные маршруты (\(m.report.candidates.count))") {
                     confirm = true
@@ -449,6 +458,42 @@ struct Panel: View {
             }
     }
 }
+// macOS restores the previous frame before applying a scene's default size.
+// Enlarge older windows once, then leave subsequent manual resizing alone.
+private struct WindowFit: NSViewRepresentable {
+    static let preferred = NSSize(width: 1020, height: 800)
+
+    final class Anchor: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let window = self?.window, let screen = window.screen,
+                    !window.styleMask.contains(.fullScreen), !prefs.bool(forKey: "windowFit138")
+                else { return }
+
+                let bounds = screen.visibleFrame
+                let old = window.frame
+                let content = window.contentLayoutRect
+                let width = min(bounds.width, old.width + max(0, WindowFit.preferred.width - content.width))
+                let height = min(bounds.height, old.height + max(0, WindowFit.preferred.height - content.height))
+                if width > old.width || height > old.height {
+                    let x = min(max(bounds.minX, old.midX - width / 2), bounds.maxX - width)
+                    let y = min(max(bounds.minY, old.midY - height / 2), bounds.maxY - height)
+                    window.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: width, height: height), display: true)
+                }
+                prefs.set(true, forKey: "windowFit138")
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ nsView: Anchor, context: Context) {}
+}
+
 @main struct WiFiRoute: App {
-    var body: some Scene { Window("WiFiRoute", id: "main") { Panel() }.defaultSize(width: 810, height: 710) }
+    var body: some Scene {
+        Window("WiFiRoute", id: "main") { Panel().background(WindowFit()) }
+            .defaultSize(WindowFit.preferred)
+    }
 }
