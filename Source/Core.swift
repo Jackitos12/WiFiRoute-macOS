@@ -1,0 +1,327 @@
+import Foundation
+
+struct Failure: LocalizedError {
+    let errorDescription: String?
+    init(_ s:String) { errorDescription = s }
+}
+func run(_ path:String,_ args:[String], input:String? = nil) throws -> String {
+    let p = Process(), out = Pipe(), stdin = Pipe()
+    p.executableURL = URL(fileURLWithPath:path)
+    p.arguments = args
+    p.standardOutput = out
+    p.standardError = out
+    if input != nil { p.standardInput = stdin }
+    try p.run()
+    if let input {
+        try stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+        try stdin.fileHandleForWriting.close()
+    }
+    let s = String(decoding:out.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+    p.waitUntilExit()
+    guard p.terminationStatus == 0 else { throw Failure(s.isEmpty ? "Ошибка запуска \(path)" : s) }
+    return s
+}
+func family(_ s:String) -> String? {
+    guard !s.utf8.contains(0) else { return nil }
+    var a = in_addr(), b = in6_addr()
+    if inet_pton(AF_INET,s,&a) == 1 { return "inet" }
+    if inet_pton(AF_INET6,s,&b) == 1 { return "inet6" }
+    return nil
+}
+func valid(_ s:String) -> Bool {
+    if family(s) != nil { return true }
+    return s.count <= 253 && s.contains(".") && s.contains(where:{$0.isLetter}) &&
+    s.split(separator:".",omittingEmptySubsequences:false).allSatisfy {
+        $0.count <= 63 && $0.wholeMatch(of:/[a-z0-9]([a-z0-9-]*[a-z0-9])?/) != nil
+    }
+}
+func resolve(_ name:String) throws -> [String] {
+    guard valid(name) else { throw Failure("Неверный адрес") }
+    if family(name) == nil {
+        let raw = try run("/usr/bin/dscacheutil",["-q","host","-a","name",name])
+        let answers = raw.components(separatedBy:"\n").compactMap { line -> String? in
+            let parts = line.split(whereSeparator:{$0.isWhitespace})
+            guard parts.count == 2, ["ip_address:","ipv6_address:"].contains(String(parts[0])),
+                  family(String(parts[1])) != nil else { return nil }
+            return String(parts[1])
+        }
+        if !answers.isEmpty { return Set(answers).sorted() }
+    }
+    var hints = addrinfo(), head:UnsafeMutablePointer<addrinfo>?
+    hints.ai_socktype = SOCK_STREAM
+    let err = getaddrinfo(name,nil,&hints,&head)
+    guard err == 0, let head else { throw Failure(String(cString:gai_strerror(err))) }
+    defer { freeaddrinfo(head) }
+    var ips = Set<String>(), node:UnsafeMutablePointer<addrinfo>? = head
+    while let item = node?.pointee {
+        var buf = [CChar](repeating:0,count:1025)
+        if getnameinfo(item.ai_addr,item.ai_addrlen,&buf,1025,nil,0,NI_NUMERICHOST) == 0 {
+            let ip = String(cString:buf)
+            if family(ip) != nil { ips.insert(ip) }
+        }
+        node = item.ai_next
+    }
+    guard !ips.isEmpty else { throw Failure("Нет IP") }
+    return ips.sorted()
+}
+struct Route: Codable,Hashable {
+    let ip, gw, dev:String
+    var safe:Bool {
+        guard dev.wholeMatch(of:/en[0-9]+/) != nil, let f = family(ip) else { return false }
+        let g = gw.components(separatedBy:"%")[0]
+        return family(g) == f && (gw == g || (f == "inet6" && gw == g+"%"+dev)) &&
+        ip != g && ip != "0.0.0.0" && ip != "::" && !ip.hasPrefix("127.") && ip != "::1"
+    }
+}
+struct Table {
+    var defaults = [String:Route]()
+    var hosts = Set<Route>()
+    var blocked = Set<String>()
+    init(_ raw:String,_ dev:String) {
+        for line in raw.components(separatedBy:"\n") {
+            let c = line.split(whereSeparator:{$0.isWhitespace}).map(String.init)
+            guard c.count >= 4 else { continue }
+            let r = Route(ip:c[0],gw:c[1],dev:c[3]), flags = c[2]
+            if r.ip == "default",r.dev == dev,flags.contains("U"),flags.contains("G"),
+               let f = family(String(r.gw.prefix{$0 != "%"})) { defaults[f] = r }
+            if flags.contains("H"), !flags.contains("I"), !flags.contains("W") {
+                blocked.insert(r.ip)
+                if flags.contains("G"),flags.contains("S"),r.safe { hosts.insert(r) }
+            }
+        }
+    }
+}
+struct Lookup {
+    let fields:[String:String]
+    init(_ raw:String) {
+        var result = [String:String]()
+        for line in raw.split(separator:"\n") {
+            let pair = line.split(separator:":",maxSplits:1)
+            if pair.count == 2 { result[pair[0].trimmingCharacters(in:.whitespaces)] = pair[1].trimmingCharacters(in:.whitespaces) }
+        }
+        fields = result
+    }
+    func direct(_ dev:String) -> Bool {
+        let flags = fields["flags"] ?? ""
+        return fields["interface"] == dev && flags.contains("UP") && !flags.contains("REJECT") && !flags.contains("BLACKHOLE")
+    }
+}
+struct NetworkSummary {
+    var vpn = "Нет данных", wifi = "Нет данных", traffic = "Нет данных"
+    var verified = Set<String>()
+    var noIPv6 = false
+    var ready = false
+    static func tunnel(_ id:String) -> Bool {
+        ["utun","ppp","ipsec","tun"].contains(where:{id.hasPrefix($0)})
+    }
+    func label(_ id:String) -> String {
+        if verified.contains(id) { return "VPN" }
+        if Self.tunnel(id) { return "Туннель" }
+        return id
+    }
+    init() {}
+    init(services:String?, nwi:String?, dev:String, gateway:Bool, paths:[String]) {
+        noIPv6 = nwi?.contains("No IPv6 states found") == true
+        var current = ""
+        for line in (nwi ?? "").components(separatedBy:"\n") {
+            if line.contains(": flags"), let id = line.split(whereSeparator:{$0.isWhitespace}).first { current = String(id) }
+            if line.contains("VPN server"), Self.tunnel(current) { verified.insert(current) }
+        }
+        let connected = services?.components(separatedBy:"\n").contains{ $0.contains("(Connected)") && ($0.contains(" VPN ") || $0.contains(" PPP ") || $0.contains(" IPSec ")) } ?? false
+        let tunnels = Set(paths.filter(Self.tunnel))
+        if connected && verified.isEmpty && tunnels.count == 1 { verified = tunnels }
+        if connected || !verified.isEmpty { vpn = "Подключён" }
+        else if !tunnels.isEmpty { vpn = "Не подтверждён" }
+        else if services != nil { vpn = "Не подключён" }
+        if dev != "—" { wifi = gateway ? "Подключён" : "Нет шлюза" }
+        if paths.count == 2 {
+            let labels = Set(paths.map{$0 == dev ? "Wi-Fi" : label($0)})
+            traffic = labels.count == 1 ? "Через "+labels.first! : "Смешанный"
+        }
+        ready = true
+    }
+    static func read(_ dev:String,_ gateway:Bool) -> NetworkSummary {
+        // Только запросы к локальной таблице маршрутов в двух половинах IPv4.
+        let paths = ["1.1.1.1","208.67.222.222"].compactMap { ip -> String? in
+            let lookup = Lookup((try? run("/sbin/route",["-n","get","-inet",ip])) ?? "")
+            guard let id = lookup.fields["interface"], lookup.direct(id) else { return nil }
+            return id
+        }
+        return NetworkSummary(services:try? run("/usr/sbin/scutil",["--nc","list"]),nwi:try? run("/usr/sbin/scutil",["--nwi"]),dev:dev,gateway:gateway,paths:paths)
+    }
+}
+struct Repair:Hashable {
+    let old:Route, new:Route
+    var description:String { "\(old.ip) · \(old.gw) → \(new.gw)" }
+    func perform() throws {
+        guard old.safe,new.safe,old.ip == new.ip,old.dev == new.dev,old != new,let f = family(old.ip) else { throw Failure("Неверные параметры маршрута") }
+        let shell = """
+        /usr/sbin/netstat -rnW -f \(f) | /usr/bin/awk -v a=\(old.ip) -v o=\(old.gw) -v g=\(new.gw) -v d=\(new.dev) '$1==a && $2==o && $4==d && $3~/G/ && $3~/H/ && $3~/S/ && $3!~/[IW]/ {old=1} $1=="default" && $2==g && $4==d && $3~/U/ && $3~/G/ {gw=1} END {exit !(old && gw)}' || exit 1
+        /sbin/route -n change -\(f) -host \(new.ip) \(new.gw)
+        """
+        _ = try run("/usr/bin/osascript",["-"],input:"do shell script \"" + shell.replacingOccurrences(of:"\"",with:"\\\"").replacingOccurrences(of:"\n",with:"\\n") + "\" with administrator privileges")
+        let lookup = Lookup(try run("/sbin/route",["-n","get","-"+f,new.ip]))
+        guard lookup.direct(new.dev),lookup.fields["gateway"] == new.gw else { throw Failure("Новый шлюз не подтверждён") }
+    }
+}
+struct Report {
+    var staleSites = Set<String>()
+    var repairs = Set<Repair>()
+    var gatewayKey = ""
+
+    var summary = NetworkSummary()
+    var exceptions = Set<String>()
+    var unavailableIPv6 = Set<String>()
+    var partial = Set<String>()
+    var wifiSites = Set<String>()
+    var status = [String:String]()
+    var canApply:Bool { repairs.isEmpty && !failed && wanted != existing && (!wanted.isEmpty || external) }
+    var lines = [String]()
+    var wanted = Set<Route>(), existing = Set<Route>(), candidates = Set<Route>()
+    var failed = false, external = false
+}
+func inspect(_ names:[String],_ owned:Set<Route>,dns:Bool = true, others:[String] = []) throws -> Report {
+    let ports = try run("/usr/sbin/networksetup",["-listallhardwareports"]).components(separatedBy:"\n")
+    let dev = ports.indices.first { ports[$0].hasSuffix(": Wi-Fi") && $0+1 < ports.count }
+        .flatMap { ports[$0+1].split(separator:" ").last.map(String.init) } ?? "—"
+    let raw = try run("/usr/sbin/netstat",["-rnW","-f","inet"]) + "\n" + run("/usr/sbin/netstat",["-rnW","-f","inet6"])
+    guard raw.contains("Internet:"),raw.contains("Internet6:") else { throw Failure("Не удалось прочитать таблицы маршрутов") }
+    let t = Table(raw,dev)
+    var a = Report()
+    a.gatewayKey = dev + "|" + t.defaults.values.map{$0.gw}.sorted().joined(separator:"|")
+    a.existing = owned.intersection(t.hosts)
+    a.lines = ["Wi-Fi · \(dev)    IPv4 · \(t.defaults["inet"]?.gw ?? "нет шлюза")    IPv6 · \(t.defaults["inet6"]?.gw ?? "нет шлюза")"]
+    if dns {
+        a.summary = .read(dev,!t.defaults.isEmpty)
+        var cache = [String:Lookup]()
+        for name in names + others {
+            let selected = names.contains(name)
+            do {
+                let ips = try resolve(name)
+                var active = 0, unavailable = 0, unknown = 0, routed = 0, explicit = false
+                for ip in ips {
+                    let f = family(ip)!
+                    if cache[ip] == nil {
+                        cache[ip] = Lookup((try? run("/sbin/route",["-n","get","-"+f,ip])) ?? "")
+                    }
+                    let path = cache[ip]!
+                    let iface = path.fields["interface"]
+                    let direct = path.direct(dev)
+                    if let id = iface, path.direct(id), a.summary.verified.contains(id) { routed += 1 }
+                    let managed = a.existing.first{$0.ip == ip}
+                    let g = t.defaults[f]
+                    let r = Route(ip:ip,gw:g?.gw ?? "",dev:dev)
+                    if f == "inet6", iface == nil, g == nil, managed == nil, a.summary.noIPv6 {
+                        unavailable += 1
+                        a.unavailableIPv6.insert(name)
+                    }
+                    let prior = t.hosts.first { $0.ip == ip && $0.dev == dev && $0.gw != r.gw }
+                    if let old = prior ?? managed, old != r {
+                        a.staleSites.insert(name)
+                        let replacement = r.safe ? r.gw : "нет шлюза Wi-Fi"
+                        a.lines.append("\(name)   \(ip) · устаревший шлюз \(old.gw) → \(replacement)")
+                        if selected && r.safe && old.dev == dev {
+                            a.repairs.insert(Repair(old:old,new:r))
+                        } else if selected && r.safe { a.wanted.insert(r) }
+                        else if selected && managed != nil { a.wanted.insert(old) }
+                        continue
+                    }
+                    let stale = direct && g != nil && path.fields["gateway"] != nil && path.fields["gateway"] != r.gw && path.fields["flags"]?.contains("GATEWAY") == true
+                    if stale { a.staleSites.insert(name) }
+                    var state = iface.map{"через "+$0} ?? "маршрут не определён"
+                    if direct && !stale {
+                        active += 1
+                        if managed != nil || t.hosts.contains(r) { explicit = true }
+                        if managed != nil {
+                            state = "Wi-Fi · под управлением"
+                            if selected { a.wanted.insert(r) }
+                        } else {
+                            state = "Wi-Fi · " + (path.fields["flags"]?.contains("HOST") == true ? "внешний маршрут" : "уже используется")
+                            if selected {
+                                a.external = true
+                                if t.hosts.contains(r) { a.candidates.insert(r) }
+                            }
+                        }
+                    } else {
+                        if iface == nil || stale { unknown += 1 }
+                        if g == nil { state += " · нет шлюза Wi-Fi" }
+                        else if t.hosts.contains(r) || (t.blocked.contains(ip) && managed == nil) {
+                            state += " · конфликт маршрутов"
+                            if selected && managed == r { a.wanted.insert(r) }
+                        } else if selected && r.safe {
+                            a.wanted.insert(r)
+                            state += stale ? " · обновить шлюз" : " · можно применить"
+                        }
+                    }
+                    a.lines.append("\(name)   \(ip)   ·   \(state)")
+                }
+                if a.staleSites.contains(name) {
+                    a.status[name] = "Устаревший шлюз"
+                    continue
+                }
+                if explicit { a.exceptions.insert(name) }
+                if active > 0 { a.wifiSites.insert(name) }
+                if active > 0 && active + unavailable == ips.count {
+                    a.status[name] = explicit ? "Wi-Fi — обход работает" : "Wi-Fi"
+                } else if active > 0 {
+                    a.partial.insert(name)
+                    a.status[name] = "Wi-Fi · \(active) из \(ips.count) IP"
+                } else if routed > 0 {
+                    a.status[name] = routed == ips.count ? "VPN" : "VPN · \(routed) из \(ips.count) IP"
+                } else { a.status[name] = unknown > 0 ? "Не подтверждено" : "Другой маршрут" }
+            } catch {
+                if selected { a.failed = true }
+                a.status[name] = "Ошибка DNS"
+                a.lines.append("\(name) · DNS · \(error.localizedDescription)")
+            }
+        }
+        for r in a.existing.subtracting(a.wanted) { a.lines.append("Прежний маршрут · \(r.ip) → \(r.gw)") }
+    }
+    return a
+}
+func script(_ steps:[(Route,Bool)]) throws -> String {
+    var s = "export LC_ALL=C\n"
+    for (i,step) in steps.enumerated() {
+        let (r,add) = step
+        guard r.safe, let f = family(r.ip) else { throw Failure("Некорректный маршрут") }
+        let check = add ?
+        #"$1=="default" && $2==g && $4==d && $3~/U/ && $3~/G/ {ok=1} $1==a && $3~/H/ && $3!~/[IW]/ {busy=1} END {exit !(ok && !busy)}"# :
+        #"$1==a && $2==g && $4==d && $3~/G/ && $3~/H/ && $3~/S/ && $3!~/[IW]/ {ok=1} END {exit !ok}"#
+        s += """
+        if /usr/sbin/netstat -rnW -f \(f) | /usr/bin/awk -v a=\(r.ip) -v g=\(r.gw) -v d=\(r.dev) '\(check)' && /sbin/route -n \(add ? "add" : "delete") -\(f) -host \(r.ip) \(r.gw) 2>&1; then
+          echo OK\(i)
+        else
+          echo STOP\(i)
+          exit 0
+        fi
+
+        """
+    }
+    return s
+}
+func apply(_ steps:[(Route,Bool)],_ owned:inout Set<Route>) throws {
+    if steps.isEmpty { return }
+    let shell = try script(steps)
+    let code = "do shell script \"" + shell.replacingOccurrences(of:"\"",with:"\\\"").replacingOccurrences(of:"\n",with:"\\n") + "\" with administrator privileges"
+    let result = try run("/usr/bin/osascript",["-"],input:code)
+    let marks = result.split(whereSeparator:{$0.isNewline})
+    for (i,item) in steps.enumerated() {
+        guard marks.contains(Substring("OK\(i)")) else { throw Failure("Остановлено на \(item.0.ip). Проверьте сеть. "+result) }
+        if item.1 { owned.insert(item.0) } else { owned.remove(item.0) }
+    }
+}
+
+func routeHost(_ input:String) -> String {
+    let value = input.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !value.isEmpty, !value.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) else { return "" }
+    if family(value) != nil { return value.lowercased() }
+    let lower = value.lowercased()
+    let url = lower.hasPrefix("https://") || lower.hasPrefix("http://") ? value : "https://" + value
+    guard !value.contains("\\"), let parsed = URLComponents(string:url),
+          parsed.user == nil, parsed.password == nil,
+          parsed.port.map({(1...65535).contains($0)}) ?? true,
+          var host = parsed.url?.host()?.lowercased() else { return "" }
+    if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+    if host.hasSuffix(".") { host.removeLast() }
+    return valid(host) ? host : ""
+}
