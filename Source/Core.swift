@@ -467,3 +467,33 @@ struct BypassStatus {
         }
     }
 }
+
+enum CheckFrequency: Int, CaseIterable {
+    case ten = 10
+    case thirty = 30
+    case minute = 60
+    var title: String {
+        switch self {
+        case .ten: return "Каждые 10 секунд"
+        case .thirty: return "Каждые 30 секунд"
+        case .minute: return "Раз в минуту"
+        }
+    }
+}
+
+enum Feedback: String, CaseIterable {
+    case issue = "Сообщить об ошибке"
+    case suggestion = "Предложить улучшение"
+
+    static let address = "jackito@ya.ru"
+
+    // Only the topic and version go into the draft, never the network report.
+    func draft(version: String) -> URL? {
+        var parts = URLComponents()
+        parts.scheme = "mailto"
+        parts.path = Self.address
+        let topic = self == .issue ? "Ошибка" : "Предложение"
+        parts.queryItems = [URLQueryItem(name: "subject", value: "WiFiRoute \(version) — \(topic)")]
+        return parts.url
+    }
+}

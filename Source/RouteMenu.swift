@@ -2,6 +2,26 @@ import SwiftUI
 
 // Monochrome Wi-Fi arcs and the curved arrow from the Orbit icon.
 @MainActor enum OrbitMark {
+    static func icon(count: Int?) -> NSImage {
+        guard let count else { return image }
+        let label = NSAttributedString(
+            string: String(count),
+            attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                .foregroundColor: NSColor.black,
+            ])
+        let size = NSSize(width: 26 + ceil(label.size().width), height: 18)
+        let mark = image
+        let result = NSImage(size: size, flipped: false) { _ in
+            mark.draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
+            label.draw(at: NSPoint(x: 26, y: floor((18 - label.size().height) / 2)))
+            return true
+        }
+        result.isTemplate = true
+        result.accessibilityDescription = "WiFiRoute · " + String(count)
+        return result
+    }
+
     static let image: NSImage = {
         let icon = NSImage(size: NSSize(width: 23, height: 18), flipped: true) { _ in
             NSColor.black.set()
@@ -38,6 +58,7 @@ struct RouteMenu: View {
     @ObservedObject var m: Model
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openSettings) private var openSettings
 
     private var tint: Color {
         switch m.bypass.state {
@@ -74,9 +95,16 @@ struct RouteMenu: View {
                 }
             }
             Divider()
-            LabeledContent("VPN", value: m.report.summary.vpn)
-            LabeledContent(
-                "Через Wi-Fi из выбранных", value: "\(status.activeCount) из \(status.selectedCount)")
+            HStack {
+                Text("VPN")
+                Spacer()
+                Text(m.report.summary.vpn).foregroundStyle(.secondary)
+            }
+            HStack {
+                Text("Выбранные через Wi-Fi")
+                Spacer()
+                Text("\(status.activeCount) из \(status.selectedCount)").foregroundStyle(.secondary)
+            }
             if !m.message.isEmpty {
                 Text(m.message).lineLimit(3).foregroundStyle(.red).font(.caption)
             } else if status.state == .review {
@@ -112,10 +140,67 @@ struct RouteMenu: View {
                     openWindow(id: "main")
                 }
                 Spacer()
+                Button {
+                    dismiss()
+                    NSApp.activate()
+                    openSettings()
+                } label: {
+                    Label("Настройки", systemImage: "gearshape").labelStyle(.iconOnly)
+                }.help("Настройки и обратная связь")
                 Button("Выйти") { NSApp.terminate(nil) }
                     .help("Завершить WiFiRoute без снятия маршрутов").disabled(m.busy)
             }.buttonStyle(.link)
         }
         .padding(16).frame(width: 310)
+    }
+}
+
+struct RouteSettings: View {
+    @ObservedObject var m: Model
+    @AppStorage("showCount") private var showCount = false
+    private let version =
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    var body: some View {
+        Form {
+            Section("Проверка маршрутов") {
+                Picker("Проверять", selection: $m.frequency) {
+                    ForEach(CheckFrequency.allCases, id: \.self) { interval in
+                        Text(interval.title).tag(interval)
+                    }
+                }
+                Text("При смене сети и после выхода Mac из сна проверка запускается сразу.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Section("Строка меню") {
+                Toggle("Число активных исключений рядом со значком", isOn: $showCount)
+                    .toggleStyle(.switch)
+            }
+            Section("Обратная связь") {
+                LabeledContent("Электронная почта") {
+                    Text(Feedback.address).textSelection(.enabled)
+                    Button {
+                        let board = NSPasteboard.general
+                        board.clearContents()
+                        board.setString(Feedback.address, forType: .string)
+                    } label: {
+                        Label("Скопировать адрес", systemImage: "doc.on.doc").labelStyle(.iconOnly)
+                    }.buttonStyle(.borderless).help("Скопировать адрес")
+                }
+                ForEach(Feedback.allCases, id: \.self) { option in
+                    if let url = option.draft(version: version) {
+                        Link(destination: url) {
+                            Label(option.rawValue, systemImage: option == .issue ? "ladybug" : "lightbulb")
+                        }
+                    }
+                }
+                Text(
+                    "Откроется черновик письма с версией WiFiRoute в теме. Сайты и IP-адреса не прикладываются."
+                )
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 490, height: 490)
+        .navigationTitle("Настройки WiFiRoute")
     }
 }

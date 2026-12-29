@@ -16,6 +16,13 @@ enum Action { case check, enable, off, adopt, repair }
     @Published var confirm = false
     @Published var repairPrompt = false
     private var observers = Set<AnyCancellable>()
+    private var periodic: AnyCancellable?
+    @Published var frequency = CheckFrequency(rawValue: prefs.integer(forKey: "checkFrequency")) ?? .ten {
+        didSet {
+            prefs.set(frequency.rawValue, forKey: "checkFrequency")
+            scheduleCheck()
+        }
+    }
     var bypass: BypassStatus { BypassStatus(report: report, selected: selected, owned: owned) }
     var canEnable: Bool { !updating && !confirm && !repairPrompt && bypass.canEnable }
     var canDisable: Bool { !updating && !confirm && !repairPrompt && bypass.canDisable }
@@ -39,11 +46,16 @@ enum Action { case check, enable, off, adopt, repair }
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.refresh() }
             .store(in: &observers)
-        Timer.publish(every: 10, on: .main, in: .common).autoconnect()
+        scheduleCheck()
+    }
+
+    private func scheduleCheck() {
+        periodic?.cancel()
+        periodic = Timer.publish(every: TimeInterval(frequency.rawValue), on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in
                 guard let self, !self.confirm, !self.repairPrompt, !self.updating else { return }
                 self.update()
-            }.store(in: &observers)
+            }
     }
     deinit { monitor.cancel() }
     func refresh() {
@@ -432,7 +444,7 @@ struct Panel: View {
                     }
             }
             HStack(alignment: .bottom, spacing: 16) {
-                Text("Проверка при смене сети и каждые 10 секунд. После закрытия окна управление останется в строке меню.").font(
+                Text("Проверка при смене сети и \(m.frequency.title.lowercased()). Управление доступно в строке меню.").font(
                     .caption
                 ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -456,6 +468,11 @@ struct Panel: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .automatic) {
+                    SettingsLink {
+                        Label("Настройки", systemImage: "gearshape")
+                    }.help("Настройки и обратная связь")
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         m.message = ""
@@ -509,14 +526,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 @main struct WiFiRoute: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = Model()
+    @AppStorage("showCount") private var showCount = false
 
     var body: some Scene {
         Window("WiFiRoute", id: "main") { Panel(m: model).background(WindowFit()) }
             .defaultSize(WindowFit.preferred)
+        Settings { RouteSettings(m: model) }
         MenuBarExtra {
             RouteMenu(m: model)
         } label: {
-            Image(nsImage: OrbitMark.image).accessibilityLabel("WiFiRoute")
+            Image(nsImage: OrbitMark.icon(count: showCount ? model.report.exceptions.count : nil))
+                .accessibilityLabel("WiFiRoute")
         }.menuBarExtraStyle(.window)
     }
 }

@@ -66,3 +66,12 @@ precondition(menu().state == .external && !menu().canDisable)
 menuReport.failed = true
 precondition(menu().state == .review && !menu().canEnable)
 print("OK · меню WiFiRoute, включение, отключение, внешние маршруты и смена сети")
+
+precondition(CheckFrequency.allCases.map(\.rawValue) == [10, 30, 60])
+for topic in Feedback.allCases {
+    let parts = URLComponents(url: topic.draft(version: "1.0.0")!, resolvingAgainstBaseURL: false)!
+    precondition(parts.scheme == "mailto" && parts.path == Feedback.address)
+    precondition(parts.queryItems?.count == 1 && parts.queryItems?.first?.name == "subject")
+    precondition(parts.queryItems?.first?.value?.contains("WiFiRoute 1.0.0") == true)
+}
+print("OK · настройки и черновики писем")
