@@ -363,20 +363,25 @@ struct Panel: View {
                     systemImage: "wifi"
                 ).foregroundStyle(.orange)
             }
-            HStack(spacing: 10) {
-                Image(systemName: "globe").foregroundStyle(.secondary)
-                TextField("Ссылка, домен или IP", text: $entry).textFieldStyle(.plain).onSubmit { addSite() }
-                Button("Добавить") { addSite() }.disabled(name.isEmpty || m.names.contains(name))
-            }.padding(.horizontal, 12).padding(.vertical, 7).background(
-                Color(nsColor: .textBackgroundColor), in: Capsule()
-            ).overlay(Capsule().stroke(.primary.opacity(0.14)))
-            if !entry.isEmpty {
-                Text(
-                    name.isEmpty
-                        ? "Проверьте ссылку, домен или IP"
-                        : m.names.contains(name) ? name + " уже в списке" : "Будет добавлен " + name
-                )
-                .font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 12)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Image(systemName: "globe").foregroundStyle(.secondary)
+                    TextField("Ссылка, домен или IP", text: $entry).textFieldStyle(.plain).onSubmit { addSite() }
+                    Button("Добавить") { addSite() }.disabled(name.isEmpty || m.names.contains(name))
+                }.padding(.horizontal, 12).padding(.vertical, 7).background(
+                    Color(nsColor: .textBackgroundColor), in: Capsule()
+                ).overlay(Capsule().stroke(.primary.opacity(0.14)))
+                Label("Если сайт использует поддомены для входа или загрузки данных, добавьте их отдельно.", systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 12)
+                if !entry.isEmpty {
+                    Text(
+                        name.isEmpty
+                            ? "Проверьте ссылку, домен или IP"
+                            : m.names.contains(name) ? name + " уже в списке" : "Будет добавлен " + name
+                    )
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 12)
+                }
             }
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -387,10 +392,10 @@ struct Panel: View {
                     if m.names.isEmpty { Text("Добавьте первый сайт").foregroundStyle(.secondary).padding() }
                 }
             }.frame(
-                minHeight: min(186, siteListHeight),
+                minHeight: 94,
                 idealHeight: siteListHeight,
                 maxHeight: siteListHeight
-            ).background(
+            ).layoutPriority(1).background(
                 Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 18)
             ).overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.10)))
             HStack {
@@ -431,7 +436,7 @@ struct Panel: View {
                         Text(line).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }.frame(minHeight: 120)
+            }.frame(minHeight: 80)
             if !m.report.candidates.isEmpty {
                 Button("Взять под управление временные маршруты (\(m.report.candidates.count))") {
                     m.confirm = true
