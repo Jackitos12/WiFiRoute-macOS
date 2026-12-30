@@ -246,6 +246,7 @@ struct RouteSettings: View {
         Form {
             StartupSettings()
             EventSettings(m: m)
+            BackupSettings(m: m)
             Section("Проверка маршрутов") {
                 Picker("Проверять", selection: $m.frequency) {
                     ForEach(CheckFrequency.allCases, id: \.self) { interval in

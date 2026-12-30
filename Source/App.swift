@@ -9,7 +9,12 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
 @MainActor final class Model: ObservableObject {
     @Published var names = prefs.stringArray(forKey: "names") ?? []
     @Published var selected = Set(prefs.stringArray(forKey: "selected") ?? [])
+    @Published var backups = (try? JSONDecoder().decode([SiteArchive].self, from: prefs.data(forKey: "listBackups.v1") ?? Data())) ?? []
+    var restoringList = false
     @Published var groups = (try? JSONDecoder().decode(SiteGroups.self, from: prefs.data(forKey: "groups.v1") ?? Data())) ?? SiteGroups() {
+        willSet {
+            if groups.order != newValue.order || groups.membership != newValue.membership { checkpoint() }
+        }
         didSet { if let data = try? JSONEncoder().encode(groups) { prefs.set(data, forKey: "groups.v1") } }
     }
     @Published var welcome = WelcomePolicy.shouldPresent(in: prefs)
@@ -36,6 +41,9 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
 
     func removeSite(_ name: String) {
         guard !busy, !prompting else { return }
+        checkpoint()
+        restoringList = true
+        defer { restoringList = false }
         var next = watch
         next.forget([name])
         saveWatch(next)
@@ -519,6 +527,7 @@ struct Panel: View {
         let host = name
         guard !m.busy, !host.isEmpty, !m.names.contains(host) else { return }
         query = ""
+        m.checkpoint()
         m.names.append(host)
         m.selected.insert(host)
         entry = ""

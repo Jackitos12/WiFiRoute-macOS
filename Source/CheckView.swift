@@ -40,7 +40,8 @@ struct CheckView: View {
                 Button("Добавить выбранные в список (\(picked.count))") {
                     let added = hosts.filter { picked.contains($0) && !m.names.contains($0) && valid($0) }
                     guard !added.isEmpty, !m.busy, !m.prompting else { return }
-                    m.names += added
+                    m.checkpoint()
+                m.names += added
                     m.selected.formUnion(added)
                     m.update()
                     dismiss()

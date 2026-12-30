@@ -39,9 +39,11 @@ struct GroupTools: View {
                                     Text(name).lineLimit(1)
                                     Spacer()
                                     Button("Перенести отмеченные") {
+                                        var changed = m.groups
                                         for site in m.names where m.selected.contains(site) {
-                                            m.groups.membership[site] = name
+                                            changed.membership[site] = name
                                         }
+                                        m.groups = changed
                                     }.disabled(m.selected.isEmpty)
                                     Button { m.groups.remove(name) } label: {
                                         Image(systemName: "folder.badge.minus")
