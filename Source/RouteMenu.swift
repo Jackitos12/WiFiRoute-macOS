@@ -212,6 +212,8 @@ struct RouteMenu: View {
                 Button("Открыть WiFiRoute") {
                     dismiss()
                     NSApp.activate()
+                    NSApp.setActivationPolicy(.regular)
+                    NSApp.unhide(nil)
                     openWindow(id: "main")
                 }
                 Spacer()
@@ -242,6 +244,7 @@ struct RouteSettings: View {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     var body: some View {
         Form {
+            StartupSettings()
             Section("Проверка маршрутов") {
                 Picker("Проверять", selection: $m.frequency) {
                     ForEach(CheckFrequency.allCases, id: \.self) { interval in

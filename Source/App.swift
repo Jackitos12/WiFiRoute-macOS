@@ -44,6 +44,8 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
         selected.remove(name)
         update()
     }
+    private var changeDetector = ChangeDetector()
+    private let alerts = AlertDelivery()
     private var observers = Set<AnyCancellable>()
     private var periodic: AnyCancellable?
     @Published var frequency = CheckFrequency(rawValue: prefs.integer(forKey: "checkFrequency")) ?? .ten {
@@ -240,6 +242,8 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                     return
                 }
                 self.review = RouteReview(watch: self.watch, report: info, boot: bootKey)
+                let events = self.changeDetector.compare(info, issues: self.review.issues, error: errorText)
+                self.alerts.notify(events)
                 self.report = info
                 if action != .check || !errorText.isEmpty || self.message == self.lastCheckError {
                     self.message = errorText
@@ -841,6 +845,14 @@ private struct WindowFit: NSViewRepresentable {
 }
 
 private final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard prefs.bool(forKey: "startHidden"), !WelcomePolicy.shouldPresent(in: prefs) else { return }
+        DispatchQueue.main.async {
+            NSApp.setActivationPolicy(.accessory)
+            NSApp.hide(nil)
+        }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         AppInstaller.replacing ? .terminateCancel : .terminateNow
     }
