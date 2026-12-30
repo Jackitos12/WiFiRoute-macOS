@@ -24,6 +24,15 @@ enum Action { case check, enable, off, adopt, repair }
         }
     }
     var bypass: BypassStatus { BypassStatus(report: report, selected: selected, owned: owned) }
+    var allSitesSelected: Bool { !names.isEmpty && names.allSatisfy(selected.contains) }
+
+    func toggleAllSites() {
+        guard !names.isEmpty, !busy, !confirm, !repairPrompt else { return }
+        selected = allSitesSelected ? [] : Set(names)
+        if checking { prefs.set(names.filter(selected.contains), forKey: "selected") }
+        update()
+    }
+
     var canEnable: Bool { !updating && !confirm && !repairPrompt && bypass.canEnable }
     var canDisable: Bool { !updating && !confirm && !repairPrompt && bypass.canDisable }
 
@@ -371,9 +380,17 @@ struct Panel: View {
                 }.padding(.horizontal, 12).padding(.vertical, 7).background(
                     Color(nsColor: .textBackgroundColor), in: Capsule()
                 ).overlay(Capsule().stroke(.primary.opacity(0.14)))
-                Label("Если сайт использует поддомены для входа или загрузки данных, добавьте их отдельно.", systemImage: "info.circle")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 12)
+                HStack(spacing: 12) {
+                    Label("Если сайт использует поддомены для входа или загрузки данных, добавьте их отдельно.", systemImage: "info.circle")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(m.allSitesSelected ? "Снять все" : "Выбрать все") { m.toggleAllSites() }
+                        .fixedSize()
+                        .disabled(m.names.isEmpty || m.confirm || m.repairPrompt)
+                        .accessibilityIdentifier("toggleAllSites")
+                        .help("Изменить все галочки в списке без изменения маршрутов")
+                }.padding(.horizontal, 12)
                 if !entry.isEmpty {
                     Text(
                         name.isEmpty
