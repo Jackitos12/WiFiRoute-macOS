@@ -8,6 +8,9 @@ struct GuideCommands: Commands {
         CommandGroup(replacing: .help) {
             Button(bi("Справка WiFiRoute", "WiFiRoute Help")) { openWindow(id: GuideView.windowID) }
                 .keyboardShortcut("?", modifiers: .command)
+            Button(bi("Журнал ошибок и отчёт…", "Error log and report…")) {
+                openWindow(id: SupportWindow.windowID)
+            }.keyboardShortcut("l", modifiers: [.command, .shift])
             Button(bi("Показать приветствие", "Show welcome screen")) {
                 openWindow(id: "main")
                 welcome = true

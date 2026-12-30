@@ -248,6 +248,12 @@ struct RouteSettings: View {
             AppearanceOptions()
             RecoverySettings(m: m)
             StartupSettings()
+            Section(bi("Журнал ошибок", "Error log")) {
+                SupportLink()
+                Text(bi("Для поддержки. Хранится отдельно от журнала событий, без имён сайтов и IP.",
+                        "For support. Stored separately from events, without site names or IPs."))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             EventSettings(m: m)
             BackupSettings(m: m)
             Section(bi("Проверка маршрутов", "Route checks")) {
@@ -281,6 +287,7 @@ struct RouteSettings: View {
                         Label(bi("Скопировать адрес", "Copy address"), systemImage: "doc.on.doc").labelStyle(.iconOnly)
                     }.buttonStyle(.borderless).help(bi("Скопировать адрес", "Copy address"))
                 }
+                SupportLink()
                 ForEach(Feedback.allCases, id: \.self) { option in
                     if let url = option.draft(version: version) {
                         Link(destination: url) {

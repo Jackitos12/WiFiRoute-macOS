@@ -90,6 +90,7 @@ enum UpdateFeed {
 
 @MainActor final class UpdateChecker: ObservableObject {
     private let defaults: UserDefaults
+    private let onFailure: (@MainActor (Error) -> Void)?
     private let fetch: () async throws -> ReleaseVersion
     private let current: ReleaseVersion?
     private var timer: AnyCancellable?
@@ -109,9 +110,11 @@ enum UpdateFeed {
     init(
         installed: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
         defaults: UserDefaults = .standard,
+        onFailure: (@MainActor (Error) -> Void)? = nil,
         fetch: @escaping () async throws -> ReleaseVersion = UpdateFeed.latest
     ) {
         self.defaults = defaults
+        self.onFailure = onFailure
         self.fetch = fetch
         current = ReleaseVersion(installed)
         automatic = defaults.object(forKey: "updates.automatic") as? Bool ?? true
@@ -179,6 +182,7 @@ enum UpdateFeed {
                 defaults.set(version.text, forKey: "updates.latest")
                 defaults.set(now, forKey: "updates.checked")
             case .failure(let problem):
+                self.onFailure?(problem)
                 error = (problem as? UpdateFeed.Problem)?.errorDescription
                     ?? "Не удалось связаться с GitHub. Проверьте подключение."
             }

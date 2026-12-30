@@ -56,7 +56,10 @@ struct BackupSettings: View {
         do {
             try m.snapshot().data().write(to: url, options: .atomic)
             message = bi("Список сохранён", "List saved")
-        } catch { message = error.localizedDescription }
+        } catch {
+            SupportLog.shared.record(SupportFault(.exportList, .archive, system: SupportSystemError(error)))
+            message = error.localizedDescription
+        }
     }
 
     private func load() {
@@ -69,7 +72,10 @@ struct BackupSettings: View {
             defer { try? file.close() }
             pending = try SiteArchive.read(file.read(upToCount: SiteArchive.limit + 1) ?? Data())
             before = m.names
-        } catch { message = error.localizedDescription }
+        } catch {
+            SupportLog.shared.record(SupportFault(.importList, .archive, system: SupportSystemError(error)))
+            message = error.localizedDescription
+        }
     }
 
     var body: some View {
@@ -108,7 +114,10 @@ struct BackupSettings: View {
                         defer { pending = nil }
                         guard m.names == before else { message = bi("Список изменился, повторите импорт.", "List changed. Import again."); return }
                         do { try m.restoreList(archive); message = bi("Список восстановлен", "List restored") }
-                        catch { message = error.localizedDescription }
+                        catch {
+                            SupportLog.shared.record(SupportFault(.restoreList, .archive, system: SupportSystemError(error)))
+                            message = error.localizedDescription
+                        }
                     }.disabled(m.updating || m.prompting)
                 }
             }.padding(20).frame(width: 510, height: 390)

@@ -20,6 +20,7 @@ func testGuide() {
         upgrade.set(["example.org"], forKey: key)
         precondition(!WelcomePolicy.shouldPresent(in: upgrade))
     }
+    precondition(GuideTopic.matching("журнал ошибок").contains(.contact))
     let all = GuideTopic.allCases
     precondition(all.count == 8 && Set(all.map(\.id)).count == all.count)
     precondition(GuideTopic.matching("   ") == all && GuideTopic.matching("zzzzzz").isEmpty)

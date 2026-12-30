@@ -80,6 +80,7 @@ extension GuideTopic {
         case .updates: return ("Updates","Click the version number at the bottom.",[
             .init("Check now","Choose Update to download a signed package from GitHub. WiFiRoute verifies the update, replaces the app and restarts.")])
         case .contact: return ("Feedback","Contact the developer from Settings.",[
+            .init("Error log","Choose Help → Error log and report. Select one issue or recent entries. Review the text, then copy, save or draft an email. Include steps to reproduce and what you expected. Delivery is manual."),
             .init("Privacy","A draft email opens with the version. Do not send private addresses or log entries without reviewing them.")])
         }
     }

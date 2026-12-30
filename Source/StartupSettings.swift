@@ -22,7 +22,11 @@ import SwiftUI
         content.body = reasons.joined(separator: " · ")
         let request = UNNotificationRequest(identifier: "WiFiRoute.change", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
-            if let error { prefs.set(error.localizedDescription, forKey: "notify.error") }
+            if let error {
+                prefs.set(error.localizedDescription, forKey: "notify.error")
+                let detail = SupportSystemError(error)
+                Task { @MainActor in SupportLog.shared.record(SupportFault(.notifications, .notices, system: detail)) }
+            }
         }
     }
 }
@@ -47,7 +51,10 @@ struct StartupSettings: View {
                     if on { try SMAppService.mainApp.register() }
                     else { try SMAppService.mainApp.unregister() }
                     loginError = ""
-                } catch { loginError = error.localizedDescription }
+                } catch {
+                    SupportLog.shared.record(SupportFault(.startup, .login, system: SupportSystemError(error)))
+                    loginError = error.localizedDescription
+                }
                 status = SMAppService.mainApp.status
             }))
             if status == .requiresApproval {
@@ -70,8 +77,14 @@ struct StartupSettings: View {
                     defer { requesting = false }
                     do {
                         enabled = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
-                        if !enabled { error = bi("Разрешите уведомления WiFiRoute в настройках macOS.", "Allow WiFiRoute notifications in System Settings.") }
-                    } catch { self.error = error.localizedDescription }
+                        if !enabled {
+                            SupportLog.shared.record(SupportFault(.notifications, .denied))
+                            error = bi("Разрешите уведомления WiFiRoute в настройках macOS.", "Allow WiFiRoute notifications in System Settings.")
+                        }
+                    } catch {
+                        SupportLog.shared.record(SupportFault(.notifications, .notices, system: SupportSystemError(error)))
+                        self.error = error.localizedDescription
+                    }
                 }
             })).disabled(requesting)
             if enabled {

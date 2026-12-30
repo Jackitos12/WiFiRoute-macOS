@@ -46,10 +46,10 @@ private final class UpdateDefaults: UserDefaults {
 
     let defaults = UpdateDefaults()
     var requests = 0
-    let checker = UpdateChecker(installed: installed.text, defaults: defaults) {
+    let checker = UpdateChecker(installed: installed.text, defaults: defaults, fetch: {
         requests += 1
         return new
-    }
+    })
     precondition(checker.automatic && checker.checking)
     checker.check()
     await settle(checker)
@@ -57,9 +57,9 @@ private final class UpdateDefaults: UserDefaults {
     let date = checker.checkedAt!
     checker.checkIfDue(now: date.addingTimeInterval(86399))
     precondition(!checker.checking)
-    let restored = UpdateChecker(installed: installed.text, defaults: defaults) {
+    let restored = UpdateChecker(installed: installed.text, defaults: defaults, fetch: {
         preconditionFailure("Не нужна новая проверка при повторном запуске")
-    }
+    })
     precondition(restored.available == new && !restored.checking)
     checker.checkIfDue(now: date.addingTimeInterval(86400))
     await settle(checker)
@@ -67,16 +67,20 @@ private final class UpdateDefaults: UserDefaults {
     checker.automatic = false
     checker.checkIfDue(now: date.addingTimeInterval(90000))
     precondition(!checker.checking)
-    let updated = UpdateChecker(installed: new.text, defaults: defaults) { installed }
+    let updated = UpdateChecker(installed: new.text, defaults: defaults, fetch: { installed })
     precondition(!updated.automatic && updated.available == nil && !updated.checking)
     updated.check()
     await settle(updated)
     precondition(updated.available == nil && updated.latest == installed)
-    let unavailable = UpdateChecker(installed: old.text, defaults: defaults) { throw UpdateFeed.Problem.limited }
+    var failureCount = 0
+    let unavailable = UpdateChecker(installed: old.text, defaults: defaults, onFailure: { error in
+        guard case UpdateFeed.Problem.limited = error else { preconditionFailure() }
+        failureCount += 1
+    }, fetch: { throw UpdateFeed.Problem.limited })
     unavailable.check()
     await settle(unavailable)
-    precondition(unavailable.error != nil && unavailable.available == installed)
-    let offline = UpdateChecker(installed: installed.text, defaults: defaults) { installed }
+    precondition(failureCount == 1 && unavailable.error != nil && unavailable.available == installed)
+    let offline = UpdateChecker(installed: installed.text, defaults: defaults, fetch: { installed })
     precondition(offline.error != nil && offline.checkedAt != nil && !offline.checking)
     unavailable.automatic = true
     precondition(!unavailable.checking)
@@ -84,7 +88,7 @@ private final class UpdateDefaults: UserDefaults {
     unavailable.checkIfDue(now: attempt.addingTimeInterval(3601))
     precondition(unavailable.checking)
     await settle(unavailable)
-    let cancelled = UpdateChecker(installed: old.text, defaults: UpdateDefaults()) { new }
+    let cancelled = UpdateChecker(installed: old.text, defaults: UpdateDefaults(), onFailure: { _ in preconditionFailure() }, fetch: { new })
     cancelled.automatic = false
     await Task.yield()
     precondition(!cancelled.checking && cancelled.latest == nil)

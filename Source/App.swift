@@ -6,6 +6,20 @@ let prefs = UserDefaults.standard
 let bootKey =
     "routes-" + ((try? run("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"])) ?? UUID().uuidString)
 enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restoration), pause(Int), automatic(RecoveryRequest) }
+private extension Action {
+    var supportAction: SupportAction {
+        switch self {
+        case .check: return .monitor
+        case .enable: return .enable
+        case .off: return .disable
+        case .repair: return .repair
+        case .pause: return .pause
+        case .adopt: return .adopt
+        case .automatic: return .automatic
+        case .restore: return .restore
+        }
+    }
+}
 @MainActor final class Model: ObservableObject {
     @Published var names = prefs.stringArray(forKey: "names") ?? []
     @Published var selected = Set(prefs.stringArray(forKey: "selected") ?? [])
@@ -40,7 +54,11 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                 throw Failure(bi("Разрешите помощник или восстановите вручную.","Approve the helper or restore manually."))
             }
             update(.automatic(job))
-        } catch { message = error.localizedDescription }
+        } catch {
+            let code: SupportCode = RecoveryService.service.status == .enabled ? .policy : .permission
+            SupportLog.shared.record(SupportFault(.automatic, code, report: report, system: SupportSystemError(error)))
+            message = error.localizedDescription
+        }
     }
 
     @Published var backups = (try? JSONDecoder().decode([SiteArchive].self, from: prefs.data(forKey: "listBackups.v1") ?? Data())) ?? []
@@ -143,6 +161,7 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                 try await AppInstaller.install(version) { self.installPhase = $0 }
                 NSApp.terminate(nil)
             } catch {
+                SupportLog.shared.record(SupportFault(.updateInstall, .install(installPhase), system: SupportSystemError(error)))
                 installPhase = nil
                 let alert = NSAlert()
                 alert.messageText = bi("Не удалось обновить WiFiRoute", "Could not update WiFiRoute")
@@ -221,16 +240,21 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
             var touched = Set<String>()
             var associations = savedSites
             var errorText = ""
+            var stage = SupportCode.inspect
+            var failures = [SupportFault]()
             do {
                 info = try inspect(list, current, others: others, known: savedSites)
                 current = info.existing
                 associations = info.bindings(for: current)
+                stage = .changed
                 if case let .automatic(job) = action {
                     try job.validate(info, at: Date())
                     guard current == job.owned, associations == job.bindings else {
                         throw Failure("Маршруты изменились. Автовосстановление остановлено.")
                     }
+                    stage = .connection
                     let reply = try RecoveryService.send(job)
+                    stage = .worker
                     let allowed = old.union(job.plan.changes.additions).union(job.plan.repairs.map(\.new))
                     guard reply.owned.isSubset(of: allowed) else { throw Failure("Проверьте ответ помощника.") }
                     current = reply.owned
@@ -244,11 +268,13 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                           sites.isSubset(of: baseline.sites.keys),
                           info.bindings(for: info.selectedRoutes) == preview.bindings(for: preview.selectedRoutes)
                     else { throw Failure("Изменились условия паузы. Повторите проверку.") }
+                    stage = .apply
                     try apply(changes.steps, &current)
                 }
                 if case let .restore(plan) = action {
                     try plan.validate(RouteReview(watch: baseline, report: info, boot: bootKey).restore)
                     touched = plan.sites
+                    stage = .apply
                     try apply(plan.changes.steps, &current, repairs: plan.repairs)
                 }
                 if action == .repair {
@@ -256,6 +282,7 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                         throw Failure(bi("Маршруты изменились. Проверьте их ещё раз.", "Routes changed. Check them again."))
                     }
                     touched = Set(fixes.flatMap { info.namesByIP[$0.old.ip] ?? [] })
+                    stage = .apply
                     try apply([], &current, repairs: fixes)
                 }
                 if action == .adopt {
@@ -273,10 +300,14 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                     } else {
                         let changes = try info.checkedPlan(enabling: action == .enable, preview: preview)
                         touched = Set(changes.additions.flatMap { info.namesByIP[$0.ip] ?? [] })
+                        stage = .apply
                         try apply(changes.steps, &current)
                     }
                 }
-            } catch { errorText = error.localizedDescription }
+            } catch {
+                errorText = error.localizedDescription
+                failures.append(SupportFault(action.supportAction, stage, report: info, system: SupportSystemError(error)))
+            }
             if action != .check {
                 do {
                     if info.summary.ready {
@@ -286,10 +317,12 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                     }
                     info = try inspect(list, current.union(old), others: others, known: associations)
                     if current != info.existing {
+                        failures.append(SupportFault(action.supportAction, .mismatch, report: info))
                         errorText += bi(" Таблица маршрутов отличается от ожидаемой. Проверьте состояние.", " Route table differs from expected. Check again.")
                     }
                     current = info.existing
                 } catch {
+                    failures.append(SupportFault(action.supportAction, .verify, system: SupportSystemError(error)))
                     info = Report()
                     errorText += " " + error.localizedDescription
                 }
@@ -304,7 +337,10 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                     }
                 }
             }
-            DispatchQueue.main.async { [current, info, errorText, associations, nextWatch] in
+            DispatchQueue.main.async { [current, info, errorText, associations, nextWatch, failures] in
+                let support = SupportLog.shared
+                support.prune()
+                for fault in failures { support.record(fault) }
                 if action != .check { self.saveWatch(nextWatch) }
                 if self.routeSites != associations, let data = try? JSONEncoder().encode(associations) {
                     self.routeSites = associations
@@ -340,6 +376,9 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                 var visible = self.watch
                 if (self.recovery.pauseUntil ?? .distantPast) > Date() { visible.forget(self.recovery.paused) }
                 self.review = RouteReview(watch: visible, report: info, boot: bootKey)
+                for code in SupportNetwork.findings(info, review: self.review) {
+                    support.record(SupportFault(action.supportAction, code, report: info))
+                }
                 let events = self.changeDetector.compare(info, issues: self.review.issues, error: errorText)
                 self.alerts.notify(events)
                 var history = events
@@ -431,6 +470,7 @@ private struct RouteDiagnostics: View {
             do {
                 _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
             } catch {
+                SupportLog.shared.record(SupportFault(.diagnostics, .terminal, system: SupportSystemError(error)))
                 self.error = bi("Не удалось открыть Терминал. ", "Could not open Terminal. ") + error.localizedDescription
             }
         }
@@ -453,6 +493,7 @@ private struct RouteDiagnostics: View {
         let board = NSPasteboard.general
         board.prepareForNewContents(with: .currentHostOnly)
         guard board.setString(text, forType: .string) else {
+            SupportLog.shared.record(SupportFault(.diagnostics, .clipboard))
             error = bi("Не удалось записать текст в буфер обмена.", "Could not copy text.")
             return
         }
@@ -995,7 +1036,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 struct WiFiRoute: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = Model()
-    @StateObject private var updates = UpdateChecker()
+    @StateObject private var updates = UpdateChecker(onFailure: { error in
+        let code: SupportCode
+        if case UpdateFeed.Problem.limited = error { code = .rate } else { code = .feed }
+        SupportLog.shared.record(SupportFault(.updateCheck, code, system: SupportSystemError(error)))
+    })
     @AppStorage("ui.symbol") private var symbol = "orbit"
     @AppStorage("showCount") private var showCount = false
 
@@ -1007,6 +1052,11 @@ struct WiFiRoute: App {
         Window(bi("Справка WiFiRoute", "WiFiRoute Help"), id: GuideView.windowID) { GuideView().modifier(AppLook()) }
             .defaultSize(width: 860, height: 610)
             .windowResizability(.contentMinSize)
+        Window(bi("Журнал ошибок WiFiRoute", "WiFiRoute error log"), id: SupportWindow.windowID) {
+            SupportWindow(m: model, log: .shared).modifier(AppLook())
+        }
+        .defaultSize(width: 800, height: 510)
+        .windowResizability(.contentMinSize)
         Settings { RouteSettings(m: model).environmentObject(updates).environmentObject(model).modifier(AppLook()) }
         MenuBarExtra {
             RouteMenu(m: model).environmentObject(updates).environmentObject(model).modifier(AppLook())

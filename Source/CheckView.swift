@@ -52,8 +52,16 @@ struct CheckView: View {
                 dnsError = ""
                 do {
                     let values = try await PageLinks.paths(hosts)
-                    if !Task.isCancelled { routes = values }
-                } catch { if !Task.isCancelled { dnsError = error.localizedDescription } }
+                    if !Task.isCancelled {
+                        routes = values
+                        if values.values.contains("Ошибка DNS") { SupportLog.shared.record(SupportFault(.related, .dns)) }
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        dnsError = error.localizedDescription
+                        SupportLog.shared.record(SupportFault(.related, .related, system: SupportSystemError(error)))
+                    }
+                }
                 if !Task.isCancelled { resolving = false }
             }
         }
@@ -105,7 +113,10 @@ struct CheckView: View {
         .padding(22).frame(width: 570, height: 522)
         .task(id: attempt) {
             let value = await WebCheck.run(name)
-            if !Task.isCancelled { result = value }
+            if !Task.isCancelled {
+                result = value
+                if let issue = value.issue { SupportLog.shared.record(issue) }
+            }
         }
     }
 }

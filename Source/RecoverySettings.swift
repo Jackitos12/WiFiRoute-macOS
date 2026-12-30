@@ -50,7 +50,10 @@ struct RecoverySettings: View {
                     m.recovery.enabled = false
                     try await RecoveryService.service.unregister()
                 }
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                SupportLog.shared.record(SupportFault(.helper, .registration, system: SupportSystemError(error)))
+                self.error = error.localizedDescription
+            }
         }
     }
 

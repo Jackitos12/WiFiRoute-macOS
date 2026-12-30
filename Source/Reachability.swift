@@ -23,6 +23,7 @@ struct SiteCheck: Identifiable {
 }
 
 struct WebCheck {
+    var issue: SupportFault?
     var dns = [String]()
     var status = ""
     var links = [String]()
@@ -62,12 +63,24 @@ struct WebCheck {
     static func run(_ name: String) async -> WebCheck {
         var result = WebCheck()
         guard let url = endpoint(name) else { result.error = "Неверный адрес"; return result }
+        let info: Report
         do {
-            let info = try inspect([name], [])
+            info = try inspect([name], [])
             result.dns = info.namesByIP.keys.sorted()
             result.status = info.status[name] ?? "Нет данных"
-            if result.dns.isEmpty { result.error = "DNS не нашёл адрес сайта"; return result }
-        } catch { result.error = error.localizedDescription; return result }
+            if result.dns.isEmpty {
+                result.issue = SupportFault(.https, .dns, report: info)
+                result.error = "DNS не нашёл адрес сайта"
+                return result
+            }
+        } catch {
+            result.issue = SupportFault(.https, .inspect, system: SupportSystemError(error))
+            result.error = error.localizedDescription
+            return result
+        }
+        let path: SupportFault.WebPath = info.partial.contains(name) ? .partial :
+            info.exceptions.contains(name) ? .wifiException : info.wifiSites.contains(name) ? .wifi :
+            result.status == "VPN" ? .vpn : .unknown
         guard !Task.isCancelled else { return result }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.urlCache = nil
@@ -83,20 +96,32 @@ struct WebCheck {
             result.ms = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             result.code = http.statusCode
-                let redirect = (300...399).contains(http.statusCode) ? http.value(forHTTPHeaderField: "Location") : nil
-                var html = Data()
-                if http.mimeType?.lowercased() == "text/html" {
-                    do {
-                        for try await byte in bytes {
-                            html.append(byte)
-                            if html.count >= PageLinks.limit || Task.isCancelled { break }
-                        }
-                    } catch {
-                        if !Task.isCancelled { result.error = "Страница прочитана не полностью" }
+            if (400...599).contains(http.statusCode) {
+                result.issue = SupportFault(.https, .http, report: info, http: http.statusCode, elapsedMS: result.ms, route: path)
+            }
+            let redirect = (300...399).contains(http.statusCode) ? http.value(forHTTPHeaderField: "Location") : nil
+            var html = Data()
+            if http.mimeType?.lowercased() == "text/html" {
+                do {
+                    for try await byte in bytes {
+                        html.append(byte)
+                        if html.count >= PageLinks.limit || Task.isCancelled { break }
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        result.issue = SupportFault(.https, .body, report: info, system: SupportSystemError(error),
+                                                    http: result.code, elapsedMS: result.ms, route: path)
+                        result.error = "Страница прочитана не полностью"
                     }
                 }
-                result.links = PageLinks.hosts(base: url, location: redirect, html: String(decoding: html, as: UTF8.self))
-        } catch { result.error = problem(error) }
+            }
+            result.links = PageLinks.hosts(base: url, location: redirect, html: String(decoding: html, as: UTF8.self))
+        } catch {
+            let code = (error as? URLError)?.code
+            let issue: SupportCode = code == .cannotFindHost || code == .dnsLookupFailed ? .dns : .https
+            result.issue = SupportFault(.https, issue, report: info, system: SupportSystemError(error), route: path)
+            result.error = problem(error)
+        }
         return result
     }
 }
