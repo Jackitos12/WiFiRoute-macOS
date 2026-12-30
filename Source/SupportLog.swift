@@ -182,6 +182,14 @@ struct SupportNetwork: Codable, Equatable {
     }
 }
 
+enum SupportSeverity: String, Codable {
+    case error, warning
+
+    var title: String {
+        self == .warning ? bi("Предупреждение", "Warning") : bi("Ошибка", "Error")
+    }
+}
+
 struct SupportFault: Codable, Equatable {
     let build: SupportBuild
     let action: SupportAction
@@ -193,9 +201,26 @@ struct SupportFault: Codable, Equatable {
     let route: WebPath?
     // One-based position in the local list when the incident occurred. Never a hostname.
     let siteNumber: Int?
+    // 2.2.0 recorded a position, not the site identity. Never reinterpret it from today's list.
+    let severity: SupportSeverity?
+    var level: SupportSeverity? {
+        if code == .http, http == 400 || http == 401, action == .webCheck || action == .https {
+            return severity
+        }
+        return .error
+    }
+    var levelTitle: String { level?.title ?? bi("Ранее", "Earlier") }
+    var description: String {
+        if level == .warning, let http { return HealthService.warningText(http) }
+        if level == nil { return bi("Тип адреса не сохранён", "Address type not recorded") }
+        return code.title
+    }
     enum WebPath: String, Codable { case wifiException, wifi, vpn, partial, unknown }
     init(_ action: SupportAction, _ code: SupportCode, report: Report? = nil,
-         system: SupportSystemError? = nil, http: Int? = nil, elapsedMS: Int? = nil, route: WebPath? = nil, siteNumber: Int? = nil) {
+         system: SupportSystemError? = nil, http: Int? = nil, elapsedMS: Int? = nil, route: WebPath? = nil,
+         siteNumber: Int? = nil, service: HealthService = .https) {
+        let warning = (action == .https || action == .webCheck) && code == .http && service.warns(for: http)
+        self.severity = warning ? .warning : .error
         self.siteNumber = siteNumber
         self.build = SupportBuild()
         self.action = action
@@ -207,7 +232,7 @@ struct SupportFault: Codable, Equatable {
         self.route = route
     }
     func sameFailure(as other: Self) -> Bool {
-        build == other.build && action == other.action && code == other.code && system == other.system &&
+        level == other.level && build == other.build && action == other.action && code == other.code && system == other.system &&
             siteNumber == other.siteNumber && network == other.network && http == other.http && route == other.route
     }
 }
@@ -246,7 +271,7 @@ struct SupportReport: Identifiable {
                      "Entries: \(entries.count)"]
         for entry in entries {
             lines.append("")
-            lines.append(entry.fault.code.rawValue + " · " + entry.fault.code.title)
+            lines.append(entry.fault.levelTitle + " · " + entry.fault.code.rawValue + " · " + entry.fault.description)
             lines.append(entry.fault.action.title + " · " + entry.last.ISO8601Format() + " · ×\(entry.repeats)")
             lines.append(try json(entry))
         }

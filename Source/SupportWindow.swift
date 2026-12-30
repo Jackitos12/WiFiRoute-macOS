@@ -22,11 +22,15 @@ struct SupportWindow: View {
     @State private var confirmClear = false
     @State private var reduceTo: Int?
     @State private var query = ""
+    @State private var filter: SupportSeverity?
 
     private var displayed: [SupportEntry] {
         log.entries.filter {
-            query.isEmpty || $0.fault.code.rawValue.localizedCaseInsensitiveContains(query)
-                || $0.fault.code.title.localizedCaseInsensitiveContains(query)
+            guard filter == nil || $0.fault.level == filter else { return false }
+            return query.isEmpty || $0.fault.code.rawValue.localizedCaseInsensitiveContains(query)
+                || $0.fault.description.localizedCaseInsensitiveContains(query)
+                || $0.fault.levelTitle.localizedCaseInsensitiveContains(query)
+                || $0.fault.http.map { String($0) == query } == true
                 || $0.fault.siteNumber.map { "№" + String($0) == query } == true
                 || $0.fault.action.title.localizedCaseInsensitiveContains(query)
                 || $0.fault.action.rawValue.localizedCaseInsensitiveContains(query)
@@ -64,8 +68,15 @@ struct SupportWindow: View {
             Text(bi("На этом Mac хранится до 150 записей. Повторы автопроверки сайтов объединяются за 6 часов, остальные за 10 минут. Домены, IP, имена Wi-Fi и текст команд сюда не записываются.",
                     "Up to 150 entries on this Mac. Repeats are grouped over 6 hours for automatic site checks and 10 minutes otherwise. No domains, IP addresses, Wi-Fi names or command output."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField(bi("Поиск по коду, № сайта, действию или ошибке","Search code, site number (№), action or issue"), text: $query)
-                .textFieldStyle(.roundedBorder)
+            HStack {
+                TextField(bi("Поиск по коду, № сайта или действию","Search code, site number (№) or action"), text: $query)
+                    .textFieldStyle(.roundedBorder)
+                Picker(bi("Уровень", "Severity"), selection: $filter) {
+                    Text(bi("Все", "All")).tag(nil as SupportSeverity?)
+                    Text(bi("Ошибки", "Errors")).tag(SupportSeverity.error as SupportSeverity?)
+                    Text(bi("Предупреждения", "Warnings")).tag(SupportSeverity.warning as SupportSeverity?)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
             List(view, selection: Binding(get: { chosen?.id }, set: { selection = $0 })) { item in
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -75,7 +86,16 @@ struct SupportWindow: View {
                     }.frame(width: 160, alignment: .leading)
                     Text(item.fault.code.rawValue).font(.system(.body, design: .monospaced).weight(.semibold))
                         .frame(width: 64, alignment: .leading)
-                    Text(item.fault.code.title).lineLimit(2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            if let level = item.fault.level {
+                                Image(systemName: level == .warning ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
+                                    .foregroundStyle(level == .warning ? Color.orange : Color.red)
+                            }
+                            Text(item.fault.levelTitle).font(.caption.bold())
+                        }
+                        Text(item.fault.description).lineLimit(2)
+                    }
                     Spacer(minLength: 0)
                     if let http = item.fault.http { Text(verbatim: "HTTP \(http)").font(.callout.monospacedDigit()) }
                     if item.repeats > 1 { Text("×\(item.repeats)").monospacedDigit() }
@@ -88,8 +108,8 @@ struct SupportWindow: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Text(bi("Выберите сбой или последние 30 записей за сутки. Перед отправкой вы увидите весь отчёт.",
-                    "Select an issue or the latest 30 entries from the last 24 hours. Review the complete report before sharing."))
+            Text(bi("Отчёт по записи или до 30 записей за сутки из всего журнала. Перед отправкой проверьте текст.",
+                    "One entry or up to 30 from the full log over the last 24 hours. Review before sharing."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Button(bi("Очистить журнал","Clear log"), role: .destructive) { confirmClear = true }
@@ -109,6 +129,7 @@ struct SupportWindow: View {
         }
         .padding(20).frame(minWidth: 715, minHeight: 430)
         .onAppear { log.prune(); selection = displayed.first?.id }
+        .onChange(of: filter) { _, _ in selection = displayed.first?.id }
         .onChange(of: query) { _, _ in selection = displayed.first?.id }
         .sheet(item: $preview) { PreparedReport(report: $0) }
     }

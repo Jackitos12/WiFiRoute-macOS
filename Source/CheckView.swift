@@ -82,8 +82,14 @@ struct CheckView: View {
                         LabeledContent(f == "inet" ? "IPv4" : "IPv6", value: ips.isEmpty ? bi("Нет адресов", "No addresses") : ips.joined(separator: ", "))
                     }
                     if let code = r.code, let ms = r.ms {
-                        LabeledContent("HTTPS", value: "\(code) · \(displayText(WebCheck.description(code)))")
-                            .foregroundStyle((200...299).contains(code) ? Color.green : Color.orange)
+                        if let issue = r.issue, issue.level == .warning {
+                            LabeledContent("HTTPS", value: issue.levelTitle + " · HTTP \(code)")
+                                .foregroundStyle(.orange)
+                            Text(issue.description).foregroundStyle(.secondary)
+                        } else {
+                            LabeledContent("HTTPS", value: "\(code) · \(displayText(WebCheck.description(code)))")
+                                .foregroundStyle(code >= 400 ? Color.red : code >= 300 ? .secondary : .green)
+                        }
                         LabeledContent(bi("До ответа сервера", "Time to response"), value: bi("\(ms) мс", "\(ms) ms"))
                     }
                     if !r.error.isEmpty { Text(displayText(r.error)).foregroundStyle(.red) }
@@ -112,7 +118,7 @@ struct CheckView: View {
         }
         .padding(22).frame(width: 570, height: 522)
         .task(id: attempt) {
-            let value = await WebCheck.run(name)
+            let value = await WebCheck.run(name, mode: m.health.options[name])
             if !Task.isCancelled {
                 result = value
                 if let issue = value.issue { SupportLog.shared.record(issue) }

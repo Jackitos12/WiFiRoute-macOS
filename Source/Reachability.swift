@@ -73,7 +73,13 @@ struct WebCheck {
         }
     }
 
-    static func run(_ name: String) async -> WebCheck {
+    static func run(_ name: String, mode: HealthService? = nil) async -> WebCheck {
+        let service: HealthService
+        switch mode {
+        case .https: service = .https
+        case .serviceHTTPS: service = .serviceHTTPS
+        default: service = .suggested(name)
+        }
         var result = WebCheck()
         guard let url = endpoint(name) else { result.error = "Неверный адрес"; return result }
         let info: Report
@@ -110,7 +116,7 @@ struct WebCheck {
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             result.code = http.statusCode
             if (400...599).contains(http.statusCode) {
-                result.issue = SupportFault(.https, .http, report: info, http: http.statusCode, elapsedMS: result.ms, route: path)
+                result.issue = SupportFault(.https, .http, report: info, http: http.statusCode, elapsedMS: result.ms, route: path, service: service)
             }
             let redirect = (300...399).contains(http.statusCode) ? http.value(forHTTPHeaderField: "Location") : nil
             var html = Data()

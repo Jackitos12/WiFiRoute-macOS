@@ -4,15 +4,31 @@ import Network
 import Security
 
 enum HealthService: String, Codable, CaseIterable {
-    case https, smtp, off
+    case https, serviceHTTPS, smtp, off
 
     static func suggested(_ name: String) -> Self {
-        name.split(separator: ".").contains("smtp") ? .smtp : .https
+        let labels = name.lowercased().split(separator: ".")
+        if labels.contains("smtp") { return .smtp }
+        // Only recognize a complete service label, not a substring of a website name.
+        guard labels.count >= 3, let first = labels.first,
+              first.wholeMatch(of: /(?:api[0-9]*|dw[0-9]+|downloads?)/) != nil else { return .https }
+        return .serviceHTTPS
+    }
+
+    func warns(for status: Int?) -> Bool {
+        self == .serviceHTTPS && (status == 400 || status == 401)
+    }
+
+    static func warningText(_ status: Int) -> String {
+        status == 401
+            ? bi("Сервис запросил авторизацию", "Service requires authentication")
+            : bi("Сервис отклонил проверочный запрос", "Service rejected the probe")
     }
 
     var label: String {
         switch self {
         case .https: return "HTTPS · 443"
+        case .serviceHTTPS: return bi("Служебный HTTPS · 443", "Service HTTPS · 443")
         case .smtp: return "SMTP TLS · 465"
         case .off: return bi("Не проверять", "Skip")
         }
@@ -110,7 +126,7 @@ enum HealthResult: Equatable {
         }
         return SupportFault(target.service == .smtp ? .smtpCheck : .webCheck, code, report: report,
                             system: system, http: status, elapsedMS: elapsed, route: .wifiException,
-                            siteNumber: target.number)
+                            siteNumber: target.number, service: target.service)
     }
 
     static func failure(_ error: NWError) -> Self {
@@ -131,7 +147,7 @@ enum HealthResult: Equatable {
     static func firstLine(_ line: String, for service: HealthService) -> Self {
         if service == .smtp { return line.hasPrefix("220 ") || line.hasPrefix("220-") ? .smtp : .invalid }
         let parts = line.split(separator: " ", maxSplits: 2)
-        guard service == .https, parts.count >= 2, ["HTTP/1.0", "HTTP/1.1"].contains(parts[0]),
+        guard service == .https || service == .serviceHTTPS, parts.count >= 2, ["HTTP/1.0", "HTTP/1.1"].contains(parts[0]),
               parts[1].count == 3, let n = Int(parts[1]), (200...599).contains(n) else { return .invalid }
         return .http(n)
     }
@@ -227,8 +243,19 @@ struct HealthSample {
     let target: HealthTarget
     let result: HealthResult
     let date: Date
+    var isWarning: Bool {
+        if case .http(let status) = result { return target.service.warns(for: status) }
+        return false
+    }
+
     var detail: String {
-        target.service.label + " · " + result.detail + " · " + date.formatted(date: .omitted, time: .standard)
+        let response: String
+        if case .http(let status) = result, isWarning {
+            response = bi("Предупреждение", "Warning") + " · HTTP \(status) · " + HealthService.warningText(status)
+        } else {
+            response = result.detail
+        }
+        return target.service.label + " · " + response + " · " + date.formatted(date: .omitted, time: .standard)
     }
 }
 

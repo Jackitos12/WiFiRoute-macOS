@@ -7,10 +7,15 @@ struct SiteHealthBadge: View {
     var body: some View {
         if let sample = monitor.samples[name] {
             let result = sample.result
-            let color: Color = result.code == nil ? .secondary : result.code == .http ? .orange : .red
+            let color: Color = sample.isWarning ? .orange : result.code == nil ? .secondary : .red
             HStack(spacing: 3) {
-                if result.code == .certificate { Image(systemName: "exclamationmark.triangle.fill") }
-                Text(verbatim: result.title)
+                if sample.isWarning {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(bi("Предупреждение", "Warning") + " · " + result.title)
+                } else {
+                    if result.code != nil { Image(systemName: "exclamationmark.circle.fill") }
+                    Text(verbatim: result.title)
+                }
             }
             .font(.caption.weight(.medium)).foregroundStyle(color).lineLimit(1)
             .padding(.horizontal, 6).padding(.vertical, 3)
@@ -63,6 +68,9 @@ struct SiteHealthSettings: View {
             }
             Text(bi("Для активных исключений Wi-Fi проверяем сертификат и ответ сервера. Сайт видит ваш IP. Без входа, cookies и переходов по ссылкам. Для адресов с меткой smtp проверяем SMTP по TLS. Режим для сайта меняется правой кнопкой мыши.",
                     "Checks the certificate and server response for active Wi-Fi exceptions. Servers see your IP. No sign-in, cookies or redirects. Names with an smtp label use SMTP over TLS. Right-click a site to change its mode."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(bi("Для служебных HTTPS-адресов ответы 400 и 401 отмечаются как предупреждения. Выберите тип адреса в меню «Автопроверка сайта».",
+                    "HTTP 400 and 401 are warnings for service HTTPS addresses. Choose the address type in Automatic site check."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if monitor.minutes > 0 {
                 HStack {

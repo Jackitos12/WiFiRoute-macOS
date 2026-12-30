@@ -76,6 +76,7 @@ extension GuideTopic {
             .init("Settings","Configure login, notifications and local log retention. Turning off the log clears previous entries.")])
         case .problems: return ("Troubleshooting","Check DNS, HTTPS and IP routing.",[
             .init("Automatic checks","Choose an interval in Settings → Availability and certificates. Active managed exceptions are checked on one public IP per domain. Right-click to choose HTTPS, SMTP TLS or skip. Routing and server responses are separate. Domains sharing an IP are monitored individually. Select them together to change their route."),
+            .init("HTTP 400 and 401 warnings","A service may reject the root request or require authentication. Right-click a domain and open Automatic site check to choose Service HTTPS or regular HTTPS. Regular HTTPS treats these codes as errors. Earlier indicates a previous version did not record the address type."),
             .init("HTTPS","The pulse icon checks the home page without signing in. A 403 response means the server denied access."),
             .init("Diagnostics","Expand Route details to see IPs. Review commands before pasting into Terminal. Remove personal data before sharing any report.")])
         case .updates: return ("Updates","Click the version number at the bottom.",[
