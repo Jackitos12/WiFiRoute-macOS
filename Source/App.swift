@@ -191,6 +191,7 @@ struct VersionFooter: View {
                         Spacer()
                         Text("Сборка " + build).foregroundStyle(.secondary)
                     }
+                    UpdateControls()
                     Divider()
                     Text("Время по Москве · ≈ по первому запуску").font(.caption).foregroundStyle(.secondary)
                     ScrollView {
@@ -565,6 +566,7 @@ struct Panel: View {
                     .caption
                 ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                UpdateOffer()
                 VersionFooter()
             }
         }.padding(.horizontal, 26).padding(.vertical, 18).frame(minWidth: 770, minHeight: 665)
@@ -643,14 +645,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 @main struct WiFiRoute: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = Model()
+    @StateObject private var updates = UpdateChecker()
     @AppStorage("showCount") private var showCount = false
 
     var body: some Scene {
-        Window("WiFiRoute", id: "main") { Panel(m: model).background(WindowFit()) }
+        Window("WiFiRoute", id: "main") { Panel(m: model).background(WindowFit()).environmentObject(updates) }
             .defaultSize(WindowFit.preferred)
-        Settings { RouteSettings(m: model) }
+        Settings { RouteSettings(m: model).environmentObject(updates) }
         MenuBarExtra {
-            RouteMenu(m: model)
+            RouteMenu(m: model).environmentObject(updates)
         } label: {
             Image(nsImage: OrbitMark.icon(count: showCount ? model.report.exceptions.count : nil))
                 .accessibilityLabel("WiFiRoute")

@@ -54,6 +54,45 @@ import SwiftUI
     }()
 }
 
+struct UpdateOffer: View {
+    @EnvironmentObject private var updates: UpdateChecker
+
+    var body: some View {
+        if let version = updates.available {
+            Link(destination: version.page) {
+                Label("Обновиться до " + version.text, systemImage: "arrow.up.circle.fill")
+            }
+            .buttonStyle(.link).font(.callout.weight(.semibold)).fixedSize()
+            .help("Открыть страницу выпуска на GitHub. Скачивание и установка вручную.")
+        }
+    }
+}
+
+struct UpdateControls: View {
+    @EnvironmentObject private var updates: UpdateChecker
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                if updates.available != nil {
+                    UpdateOffer()
+                }
+                if updates.available == nil || updates.checking || updates.error != nil {
+                    Text(updates.status)
+                        .foregroundStyle(updates.error == nil ? Color.primary : Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let date = updates.checkedAt {
+                    Text("Проверено " + date.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            Button("Проверить сейчас") { updates.check() }
+                .buttonStyle(.bordered).disabled(updates.checking).fixedSize()
+        }
+    }
+}
+
 struct RouteMenu: View {
     @ObservedObject var m: Model
     @Environment(\.openWindow) private var openWindow
@@ -131,6 +170,7 @@ struct RouteMenu: View {
                     Label("Выключить обход", systemImage: "arrow.uturn.backward").frame(maxWidth: .infinity)
                 }.buttonStyle(.bordered).disabled(!m.canDisable)
             }.controlSize(.large)
+            UpdateOffer()
             Divider()
             HStack {
                 Button("Открыть WiFiRoute") {
@@ -155,6 +195,7 @@ struct RouteMenu: View {
 }
 
 struct RouteSettings: View {
+    @EnvironmentObject private var updates: UpdateChecker
     @ObservedObject var m: Model
     @AppStorage("showCount") private var showCount = false
     private let version =
@@ -173,6 +214,13 @@ struct RouteSettings: View {
             Section("Строка меню") {
                 Toggle("Число активных исключений рядом со значком", isOn: $showCount)
                     .toggleStyle(.switch)
+            }
+            Section("Обновления WiFiRoute · " + version) {
+                Toggle("Проверять обновления на GitHub раз в сутки", isOn: $updates.automatic)
+                    .toggleStyle(.switch)
+                UpdateControls()
+                Text("Список сайтов и маршруты не передаются. Скачивание и установка вручную.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section("Обратная связь") {
                 LabeledContent("Электронная почта") {
@@ -199,7 +247,7 @@ struct RouteSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 490, height: 490)
+        .frame(width: 510, height: 660)
         .navigationTitle("Настройки WiFiRoute")
     }
 }
