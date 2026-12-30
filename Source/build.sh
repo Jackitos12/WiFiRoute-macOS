@@ -6,7 +6,7 @@ mkdir -p "$app/Contents/MacOS"
 mkdir -p "$app/Contents/Resources"
 partial=$(mktemp)
 sh compile-icon.sh "$app/Contents/Resources" "$partial" > /dev/null
-swiftc -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/WiFiRouteCache" -enable-bare-slash-regex Core.swift RouteWatch.swift Updates.swift Installer.swift RouteMenu.swift Guide.swift Help.swift App.swift -o "$app/Contents/MacOS/WiFiRoute"
+swiftc -target arm64-apple-macosx14.0 -module-cache-path "${TMPDIR:-/tmp}/WiFiRouteCache" -enable-bare-slash-regex Core.swift RouteWatch.swift Updates.swift Installer.swift RouteMenu.swift SiteListSize.swift Guide.swift Help.swift App.swift -o "$app/Contents/MacOS/WiFiRoute"
 python3 release.py "$app/Contents" "${2:-}"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

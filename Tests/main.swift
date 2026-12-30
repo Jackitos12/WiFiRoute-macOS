@@ -182,6 +182,21 @@ precondition(!diagnosticText.contains(beta) && !diagnosticText.contains(b.ip) &&
 precondition(Report().diagnosticReport(version: "1", checkedAt: instant, error: "Нет сети").contains("Нет сети"))
 print("OK · текст диагностики и отчёт, IPv4/IPv6, общий IP, DNS, фильтрация выбора и небезопасного ввода")
 
+// Check every full-row transition in both resizing directions, including fractional pixels.
+let listSizes = (0...1000).map { CGFloat($0) / 2 }
+for available in listSizes + listSizes.reversed() {
+    let height = SiteListSize.height(fitting: available)
+    precondition((4...8).contains(Int(height / SiteListSize.row)))
+    precondition(height.truncatingRemainder(dividingBy: SiteListSize.row) == 0)
+    if available >= SiteListSize.minimum { precondition(height <= available) }
+    if available >= SiteListSize.maximum { precondition(height == SiteListSize.maximum) }
+}
+for rows in 4...8 {
+    let threshold = CGFloat(rows) * SiteListSize.row
+    precondition(SiteListSize.height(fitting: threshold) == threshold)
+    precondition(SiteListSize.height(fitting: threshold - 0.5) == CGFloat(max(4, rows - 1)) * SiteListSize.row)
+}
+print("OK · список от четырёх до восьми полных строк при уменьшении и увеличении окна")
 testGuide()
 testRouteWatch()
 await testUpdates()

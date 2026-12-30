@@ -297,6 +297,7 @@ struct VersionFooter: View {
 private struct RouteDiagnostics: View {
     @ObservedObject var m: Model
     private enum Item { case commands, report }
+    @State private var expanded = false
     @State private var copied: Item?
     @State private var error: String?
 
@@ -365,9 +366,21 @@ private struct RouteDiagnostics: View {
         .font(.callout).buttonStyle(.link).fixedSize()
     }
 
-    var body: some View {
-        let title = Text("Сведения о маршрутах").font(.headline).fixedSize()
-        ViewThatFits(in: .horizontal) {
+    private var header: some View {
+        let title = Button {
+            expanded.toggle()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.caption.weight(.semibold)).frame(width: 10)
+                Text("Сведения о маршрутах").font(.headline)
+            }
+        }
+        .buttonStyle(.link).fixedSize()
+        .accessibilityIdentifier("toggleRouteDetails")
+        .accessibilityValue(expanded ? "Раскрыто" : "Свёрнуто")
+        .help(expanded ? "Свернуть сведения о маршрутах" : "Показать IP и маршруты сайтов")
+        return ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 title
                 Spacer(minLength: 0)
@@ -378,6 +391,34 @@ private struct RouteDiagnostics: View {
                 buttons
             }
         }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            header.frame(minHeight: 22)
+            if expanded {
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 9) {
+                        if !m.message.isEmpty { Text(m.message).foregroundStyle(.red) }
+                        if m.report.lines.count <= 1 && m.message.isEmpty {
+                            Text(m.checking ? "Проверяем маршруты…" : "Нет сведений о маршрутах.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        ForEach(Array(m.report.lines.dropFirst().enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }.frame(height: 90)
+            } else if !m.message.isEmpty {
+                Text(m.message).foregroundStyle(.red).lineLimit(2)
+                    .textSelection(.enabled).help(m.message)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
         .task(id: copied) {
             guard copied != nil else { return }
             try? await Task.sleep(for: .seconds(2))
@@ -479,9 +520,36 @@ struct Panel: View {
             }
         }.controlSize(.large)
     }
-    private var siteListHeight: CGFloat {
-        // Leave room for the divider and the bottom edge of the final row.
-        max(94, CGFloat(m.names.count) * 46 + 2)
+    private var siteList: some View {
+        // Measure the space left by the real controls, including any warnings.
+        // Keep a single scroll view so a resize doesn't discard the scroll position.
+        GeometryReader { space in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(m.names, id: \.self) { n in
+                        row(n)
+                            .frame(height: SiteListSize.row)
+                            .overlay(alignment: .bottom) {
+                                if n != m.names.last { Divider().padding(.horizontal, 16) }
+                            }
+                    }
+                }.scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .overlay {
+                if m.names.isEmpty {
+                    Text("Добавьте первый сайт").foregroundStyle(.secondary)
+                }
+            }
+            .frame(height: SiteListSize.height(fitting: space.size.height))
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.10)))
+            .accessibilityIdentifier("siteList")
+            .frame(maxHeight: .infinity)
+        }
+        .frame(minHeight: SiteListSize.minimum, idealHeight: SiteListSize.maximum, maxHeight: SiteListSize.maximum)
+        .layoutPriority(-1)
     }
 
     func row(_ n: String) -> some View {
@@ -527,7 +595,7 @@ struct Panel: View {
                 Image(systemName: "trash").foregroundStyle(.secondary)
             }
             .buttonStyle(.plain).help("Удалить из списка").accessibilityLabel("Удалить " + n)
-        }.padding(.horizontal, 16).frame(minHeight: 45)
+        }.padding(.horizontal, 16)
     }
     func indicator(_ title: String, _ icon: String, _ value: String, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -560,14 +628,14 @@ struct Panel: View {
                 !r.staleSites.isEmpty ? .red : part > 0 ? .orange : count > 0 ? .green : .secondary
             )
             .help("Сайты с отдельным маршрутом через Wi-Fi. Частичные включены в общее число.")
-        }.padding(16).frame(height: 76).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        }.padding(13).frame(height: 68).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.10)))
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
                 Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(
-                    width: 66, height: 66)
+                    width: 58, height: 58)
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Маршруты Wi-Fi").font(.largeTitle.bold())
                     Text(network).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
@@ -623,21 +691,7 @@ struct Panel: View {
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 12)
                 }
             }
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(m.names, id: \.self) { n in
-                        row(n)
-                        if n != m.names.last { Divider().padding(.horizontal, 16) }
-                    }
-                    if m.names.isEmpty { Text("Добавьте первый сайт").foregroundStyle(.secondary).padding() }
-                }
-            }.frame(
-                minHeight: 94,
-                idealHeight: siteListHeight,
-                maxHeight: siteListHeight
-            ).layoutPriority(1).background(
-                Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 18)
-            ).overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.10)))
+            siteList
             HStack {
                 Spacer()
                 if #available(macOS 26.0, *) { glassActions } else { actions }
@@ -657,14 +711,6 @@ struct Panel: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             RouteDiagnostics(m: m)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 9) {
-                    if !m.message.isEmpty { Text(m.message).foregroundStyle(.red) }
-                    ForEach(Array(m.report.lines.dropFirst().enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }.frame(minHeight: 80)
             if !m.report.candidates.isEmpty {
                 Button("Взять под управление временные маршруты (\(m.report.candidates.count))") {
                     m.confirm = true
@@ -684,7 +730,7 @@ struct Panel: View {
                 UpdateOffer()
                 VersionFooter()
             }
-        }.padding(.horizontal, 26).padding(.vertical, 18).frame(minWidth: 770, minHeight: 665)
+        }.padding(.horizontal, 26).padding(.vertical, 14).frame(minWidth: 770)
             .background {
                 if reduced {
                     LinearGradient(
@@ -773,6 +819,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     var body: some Scene {
         Window("WiFiRoute", id: "main") { Panel(m: model).background(WindowFit()).environmentObject(updates).environmentObject(model) }
             .defaultSize(WindowFit.preferred)
+            .windowResizability(.contentMinSize)
             .commands { GuideCommands(welcome: $model.welcome) }
         Window("Справка WiFiRoute", id: GuideView.windowID) { GuideView() }
             .defaultSize(width: 860, height: 610)
