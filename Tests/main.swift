@@ -144,3 +144,40 @@ for topic in Feedback.allCases {
     precondition(parts.queryItems?.first?.value?.contains("WiFiRoute 1.0.0") == true)
 }
 print("OK · настройки и черновики писем")
+
+// Diagnostics are plain strings. Do not pass them to a shell, including in tests.
+var diagnostics = Report()
+diagnostics.summary = vpn
+diagnostics.lines = ["Wi-Fi · en0    IPv4 · 192.0.2.1", "two.example.org · unrelated"]
+diagnostics.namesByIP = [a.ip: both, b.ip: [beta], v6.ip: [alpha], "1.1.1.1\nexit": [alpha]]
+diagnostics.status = [alpha: "VPN", beta: "Wi-Fi"]
+diagnostics.siteLines = [alpha: ["one.example.org   192.0.2.11 · через utun5"], beta: ["two.example.org"]]
+diagnostics.unavailableIPv6 = [alpha]
+diagnostics.scope(to: [alpha], known: [:])
+let commands = diagnostics.diagnosticCommands(for: [alpha])!
+precondition(commands == [
+    "/usr/sbin/scutil --nc list", "/usr/sbin/scutil --nwi",
+    "/usr/bin/dscacheutil -q host -a name 'one.example.org'",
+    "/sbin/route -n get -inet '192.0.2.11'", "/sbin/route -n get -inet6 '2001:db8::12'",
+].joined(separator: "; "))
+precondition(commands.rangeOfCharacter(from: .newlines) == nil)
+precondition(diagnostics.diagnosticCommands(for: []) == nil)
+for unsafe in ["host.test; exit", "x.test'\nexit", "$(hostname).test", "x.test\u{0}", "--help", "https://x.test/"] {
+    precondition(diagnostics.diagnosticCommands(for: [alpha, unsafe]) == nil)
+}
+let multi = diagnostics.diagnosticCommands(for: both)!
+precondition(multi.contains(beta) && multi.contains(b.ip))
+precondition(multi.components(separatedBy: a.ip).count == 2)
+let literal = Report().diagnosticCommands(for: [a.ip, "2001:0DB8::12"])!
+precondition(!literal.contains("dscacheutil") && literal.contains(a.ip) && literal.contains(v6.ip))
+let unresolved = Report().diagnosticCommands(for: [alpha])!
+precondition(unresolved.contains(alpha) && !unresolved.contains("route -n get"))
+let instant = Date(timeIntervalSince1970: 1700000000)
+let diagnosticText = diagnostics.diagnosticReport(version: "1.2.3", checkedAt: instant, error: "Ошибка проверки")
+for value in ["WiFiRoute 1.2.3", instant.formatted(date: .numeric, time: .standard), "Ошибка проверки",
+              alpha, "en0", "utun5", "IPv6 недоступен", "Общий IP", "Через VPN"] {
+    precondition(diagnosticText.contains(value))
+}
+precondition(!diagnosticText.contains(beta) && !diagnosticText.contains(b.ip) && !diagnosticText.contains("/sbin/"))
+precondition(Report().diagnosticReport(version: "1", checkedAt: instant, error: "Нет сети").contains("Нет сети"))
+print("OK · текст диагностики и отчёт, IPv4/IPv6, общий IP, DNS, фильтрация выбора и небезопасного ввода")

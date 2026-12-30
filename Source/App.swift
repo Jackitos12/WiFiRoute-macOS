@@ -40,7 +40,8 @@ enum Action { case check, enable, off, adopt, repair }
     @Published var message = ""
     @Published var changed = false
     private var previousKey = ""
-    @Published var stamp = ""
+    @Published var checkedAt: Date?
+    var stamp: String { checkedAt?.formatted(date: .omitted, time: .standard) ?? "—" }
     var owned =
         (try? JSONDecoder().decode(Set<Route>.self, from: prefs.data(forKey: bootKey) ?? Data())) ?? []
     private var routeSites =
@@ -158,7 +159,7 @@ enum Action { case check, enable, off, adopt, repair }
                     self.message = errorText
                 }
                 self.lastCheckError = action == .check ? errorText : ""
-                self.stamp = Date().formatted(date: .omitted, time: .standard)
+                self.checkedAt = Date()
                 if self.pending {
                     self.pending = false
                     self.update()
@@ -209,6 +210,106 @@ struct VersionFooter: View {
             }
     }
 }
+
+private struct RouteDiagnostics: View {
+    @ObservedObject var m: Model
+    private enum Item { case commands, report }
+    @State private var copied: Item?
+    @State private var error: String?
+
+    private func openTerminal() {
+        // Launch the system app without AppleScript, documents, shell input or arguments.
+        let url = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        Task { @MainActor in
+            do {
+                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+            } catch {
+                self.error = "Не удалось открыть Терминал. " + error.localizedDescription
+            }
+        }
+    }
+
+    private func copy(_ item: Item) {
+        let text: String
+        switch item {
+        case .commands:
+            guard let commands = m.report.diagnosticCommands(for: m.selected) else {
+                error = "Отметьте сайты с корректными доменами или IP."
+                return
+            }
+            text = commands
+        case .report:
+            guard let checkedAt = m.checkedAt else { return }
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            text = m.report.diagnosticReport(version: version ?? "—", checkedAt: checkedAt, error: m.message)
+        }
+        let board = NSPasteboard.general
+        board.prepareForNewContents(with: .currentHostOnly)
+        guard board.setString(text, forType: .string) else {
+            error = "Не удалось записать текст в буфер обмена."
+            return
+        }
+        copied = item
+    }
+
+    private func copyLabel(_ item: Item, _ title: String, _ icon: String, _ success: String) -> some View {
+        ZStack {
+            Label(title, systemImage: icon).opacity(copied == item ? 0 : 1)
+            if copied == item { Label(success, systemImage: "checkmark") }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(copied == item ? success : title)
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 16) {
+            Button(action: openTerminal) {
+                Label("Открыть Терминал", systemImage: "terminal")
+            }
+            .help("Открыть Терминал без вставки и запуска команд")
+            Button { copy(.commands) } label: {
+                copyLabel(.commands, "Скопировать команды диагностики", "chevron.left.forwardslash.chevron.right", "Команды скопированы")
+            }
+            .disabled(m.selected.isEmpty)
+            .help(m.selected.isEmpty ? "Отметьте сайты для диагностики" :
+                "Проверка VPN, DNS и маршрутов отмеченных сайтов. Вставьте в Терминал и проверьте перед нажатием Enter.")
+            Button { copy(.report) } label: {
+                copyLabel(.report, "Скопировать отчёт", "doc.on.doc", "Отчёт скопирован")
+            }
+            .disabled(m.checkedAt == nil || (m.report.summary.ready && m.report.selectedNames != m.selected))
+            .help("Сведения о сети, шлюзах, ошибках и отмеченных сайтах. Проверьте данные перед отправкой.")
+        }
+        .font(.callout).buttonStyle(.link).fixedSize()
+    }
+
+    var body: some View {
+        let title = Text("Сведения о маршрутах").font(.headline).fixedSize()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                title
+                Spacer(minLength: 0)
+                buttons
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                title
+                buttons
+            }
+        }
+        .task(id: copied) {
+            guard copied != nil else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = nil }
+        }
+        .alert("Диагностика", isPresented: Binding(
+            get: { error != nil }, set: { if !$0 { error = nil } }
+        )) {
+            Button("ОК") { error = nil }
+        } message: {
+            Text(error ?? "")
+        }
+    }
+}
+
 struct Panel: View {
     @ObservedObject var m: Model
     @State var entry = ""
@@ -439,19 +540,7 @@ struct Panel: View {
                 Text("Обе кнопки действуют только на отмеченные сайты (\(m.selected.count) из \(m.names.count)). Галочки сами по себе маршрут не меняют.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            HStack {
-                Text("Сведения о маршрутах").font(.headline)
-                Spacer()
-                Button {
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.setString(m.report.lines.joined(separator: "\n"), forType: .string)
-                } label: {
-                    Label("Скопировать", systemImage: "doc.on.doc")
-                }
-                .buttonStyle(.link).disabled(m.report.lines.isEmpty)
-                .help("Скопировать домены, IP-адреса и шлюз в буфер обмена")
-            }
+            RouteDiagnostics(m: m)
             ScrollView {
                 VStack(alignment: .leading, spacing: 9) {
                     if !m.message.isEmpty { Text(m.message).foregroundStyle(.red) }

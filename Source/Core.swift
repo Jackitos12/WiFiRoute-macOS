@@ -332,9 +332,61 @@ struct Report {
             && (!plan.additions.isEmpty || !plan.removals.isEmpty)
     }
     var lines = [String]()
+    var siteLines = [String: [String]]()
     var wanted = Set<Route>(), existing = Set<Route>(), candidates = Set<Route>()
     var failed = false, external = false
 }
+
+// Generate text only. Use validated hostnames and numeric addresses from the last
+// check, never URLs, error strings or rendered report lines as shell arguments.
+extension Report {
+    func diagnosticCommands(for sites: Set<String>) -> String? {
+        guard !sites.isEmpty, sites.allSatisfy(valid) else { return nil }
+        var commands = ["/usr/sbin/scutil --nc list", "/usr/sbin/scutil --nwi"]
+        var addresses = Set<String>()
+        for site in sites.sorted() {
+            if family(site) != nil {
+                addresses.insert(normalizedIP(site))
+            } else {
+                commands.append("/usr/bin/dscacheutil -q host -a name '\(site)'")
+            }
+        }
+        for (ip, names) in namesByIP where !sites.isDisjoint(with: names) && family(ip) != nil {
+            addresses.insert(normalizedIP(ip))
+        }
+        for ip in addresses.sorted() {
+            guard let f = family(ip) else { continue }
+            commands.append("/sbin/route -n get -\(f) '\(ip)'")
+        }
+        // A single line without a final return lets the user review it before Enter.
+        return commands.joined(separator: "; ")
+    }
+
+    func diagnosticReport(
+        version: String, checkedAt: Date, error: String
+    ) -> String {
+        let time = checkedAt.formatted(date: .numeric, time: .standard)
+        var text = [
+            "WiFiRoute \(version) · \(time)",
+            "VPN · \(summary.vpn)    Wi-Fi · \(summary.wifi)    Трафик IPv4 · \(summary.traffic)",
+        ]
+        if let network = lines.first { text.append(network) }
+        if !error.isEmpty { text.append("Ошибка · " + error) }
+        if summary.ready && selectedNames.isEmpty {
+            text.append("Нет отмеченных сайтов")
+        }
+        for name in selectedNames.sorted() {
+            text.append("\n\(name) · \(status[name] ?? "Нет данных")")
+            if unavailableIPv6.contains(name) { text.append("IPv6 недоступен в этой сети") }
+            text.append(contentsOf: siteLines[name] ?? [])
+        }
+        for ip in sharedIPs.sorted() {
+            text.append("Общий IP \(ip) · без изменений")
+        }
+        return text.joined(separator: "\n")
+    }
+}
+
 func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
              known: [String: Set<String>] = [:]) throws -> Report {
     let ports = try run("/usr/sbin/networksetup", ["-listallhardwareports"]).components(separatedBy: "\n")
@@ -358,6 +410,10 @@ func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
     var cache = [String: Lookup]()
     for name in names + others {
         let selected = names.contains(name)
+        let start = a.lines.count
+        defer {
+            if selected { a.siteLines[name] = Array(a.lines.dropFirst(start)) }
+        }
         do {
             let ips = try resolve(name)
             for ip in ips { a.namesByIP[ip, default: []].insert(name) }
