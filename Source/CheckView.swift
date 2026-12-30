@@ -10,7 +10,7 @@ struct CheckView: View {
         @State private var routes = [String: String]()
         @State private var resolving = false
         @State private var dnsError = ""
-    
+
         private func links(_ hosts: [String]) -> some View {
             VStack(alignment: .leading, spacing: 8) {
                 Divider()

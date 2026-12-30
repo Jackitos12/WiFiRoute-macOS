@@ -9,6 +9,9 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
 @MainActor final class Model: ObservableObject {
     @Published var names = prefs.stringArray(forKey: "names") ?? []
     @Published var selected = Set(prefs.stringArray(forKey: "selected") ?? [])
+    @Published var groups = (try? JSONDecoder().decode(SiteGroups.self, from: prefs.data(forKey: "groups.v1") ?? Data())) ?? SiteGroups() {
+        didSet { if let data = try? JSONEncoder().encode(groups) { prefs.set(data, forKey: "groups.v1") } }
+    }
     @Published var welcome = WelcomePolicy.shouldPresent(in: prefs)
     @Published var report = Report()
     @Published var busy = false
@@ -36,6 +39,7 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
         var next = watch
         next.forget([name])
         saveWatch(next)
+        groups.membership[name] = nil
         names.removeAll { $0 == name }
         selected.remove(name)
         update()
@@ -473,12 +477,14 @@ private struct RouteControl: View {
 struct Panel: View {
     @ObservedObject var m: Model
     @State var entry = ""
+    @State private var query = ""
     @State private var siteCheck: SiteCheck?
     @Environment(\.accessibilityReduceTransparency) var reduced
     var name: String { routeHost(entry) }
     func addSite() {
         let host = name
         guard !m.busy, !host.isEmpty, !m.names.contains(host) else { return }
+        query = ""
         m.names.append(host)
         m.selected.insert(host)
         entry = ""
@@ -522,24 +528,39 @@ struct Panel: View {
         }.controlSize(.large)
     }
     private var siteList: some View {
+        let rows = m.groups.rows(m.names, query: query)
         // Measure the space left by the real controls, including any warnings.
         // Keep a single scroll view so a resize doesn't discard the scroll position.
-        GeometryReader { space in
+        return GeometryReader { space in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(m.names, id: \.self) { n in
-                        row(n)
-                            .frame(height: SiteListSize.row)
-                            .overlay(alignment: .bottom) {
-                                if n != m.names.last { Divider().padding(.horizontal, 16) }
+                    ForEach(rows, id: \.self) { item in
+                        Group {
+                            switch item {
+                            case let .site(n):
+                                row(n).draggable(n)
+                                    .contextMenu {
+                                        Button("Проверить сайт") { siteCheck = SiteCheck(id: n) }
+                                        ForEach(m.groups.order, id: \.self) { group in
+                                            Button("В группу «" + group + "»") { m.groups.membership[n] = group }
+                                        }
+                                        if m.groups.membership[n] != nil {
+                                            Button("Без группы") { m.groups.membership[n] = nil }
+                                        }
+                                    }
+                            case let .group(name):
+                                GroupLine(m: m, name: name, searching: !query.isEmpty)
                             }
+                        }
+                        .frame(height: SiteListSize.row)
+                        .overlay(alignment: .bottom) { if item != rows.last { Divider().padding(.horizontal, 16) } }
                     }
                 }.scrollTargetLayout()
             }
             .scrollTargetBehavior(.viewAligned)
             .overlay {
-                if m.names.isEmpty {
-                    Text("Добавьте первый сайт").foregroundStyle(.secondary)
+                if rows.isEmpty {
+                    Text(query.isEmpty ? "Добавьте первый сайт" : "Нет совпадений").foregroundStyle(.secondary)
                 }
             }
             .frame(height: SiteListSize.height(fitting: space.size.height))
@@ -681,6 +702,7 @@ struct Panel: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     Button(m.allSitesSelected ? "Снять все" : "Выбрать все") { m.toggleAllSites() }
+                        .disabled(!query.isEmpty)
                         .fixedSize()
                         .disabled(m.names.isEmpty || m.confirm || m.repairPrompt)
                         .accessibilityIdentifier("toggleAllSites")
@@ -693,6 +715,13 @@ struct Panel: View {
                             : m.names.contains(name) ? name + " уже в списке" : "Будет добавлен " + name
                     )
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 12)
+                }
+            }
+            if !query.isEmpty {
+                HStack {
+                    Text("Фильтр «" + query + "» · Действия затронут и скрытые отмеченные сайты.").lineLimit(1)
+                    Spacer()
+                    Button("Показать все") { query = "" }
                 }
             }
             siteList
@@ -752,6 +781,9 @@ struct Panel: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .automatic) {
+                    GroupTools(m: m, query: $query)
+                }
                 ToolbarItem(placement: .automatic) {
                     GuideButton()
                 }
