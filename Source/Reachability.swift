@@ -25,6 +25,7 @@ struct SiteCheck: Identifiable {
 struct WebCheck {
     var dns = [String]()
     var status = ""
+    var links = [String]()
     var ms: Int?
     var code: Int?
     var error = ""
@@ -78,10 +79,23 @@ struct WebCheck {
         defer { session.invalidateAndCancel() }
         do {
             let start = DispatchTime.now().uptimeNanoseconds
-            let (_, response) = try await session.bytes(from: url)
+            let (bytes, response) = try await session.bytes(from: url)
             result.ms = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             result.code = http.statusCode
+                let redirect = (300...399).contains(http.statusCode) ? http.value(forHTTPHeaderField: "Location") : nil
+                var html = Data()
+                if http.mimeType?.lowercased() == "text/html" {
+                    do {
+                        for try await byte in bytes {
+                            html.append(byte)
+                            if html.count >= PageLinks.limit || Task.isCancelled { break }
+                        }
+                    } catch {
+                        if !Task.isCancelled { result.error = "Страница прочитана не полностью" }
+                    }
+                }
+                result.links = PageLinks.hosts(base: url, location: redirect, html: String(decoding: html, as: UTF8.self))
         } catch { result.error = problem(error) }
         return result
     }
