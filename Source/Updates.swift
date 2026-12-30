@@ -19,11 +19,6 @@ struct ReleaseVersion: Comparable, Sendable {
     static func < (lhs: Self, rhs: Self) -> Bool {
         lhs.numbers.lexicographicallyPrecedes(rhs.numbers)
     }
-
-    // Construct the link locally. Only the numeric version comes from the network.
-    var page: URL {
-        URL(string: "https://github.com/Jackitos12/WiFiRoute-macOS/releases/tag/" + tag)!
-    }
 }
 
 enum UpdateFeed {
@@ -43,7 +38,7 @@ enum UpdateFeed {
             case .unavailable: return "GitHub недоступен. Повторите проверку позже."
             case .limited: return "GitHub ограничил число запросов. Повторите проверку через час."
             case .invalid: return "Не удалось проверить данные выпуска GitHub."
-            case .incomplete: return "Установочный образ ещё не готов. Проверьте позже."
+            case .incomplete: return "Образ или подпись ещё не готовы. Проверьте позже."
             }
         }
     }
@@ -58,7 +53,8 @@ enum UpdateFeed {
             release.tag_name == version.tag
         else { throw Problem.invalid }
         let image = "WiFiRoute-\(version.text)-arm64.dmg"
-        guard release.assets.contains(where: { $0.name == image && $0.state == "uploaded" })
+        let files = Set(release.assets.filter { $0.state == "uploaded" }.map(\.name))
+        guard files.contains(image), files.contains(image + ".sig")
         else { throw Problem.incomplete }
         return version
     }

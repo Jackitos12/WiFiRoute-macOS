@@ -56,19 +56,30 @@ import SwiftUI
 
 struct UpdateOffer: View {
     @EnvironmentObject private var updates: UpdateChecker
+    @EnvironmentObject private var model: Model
 
     var body: some View {
-        if let version = updates.available {
-            Link(destination: version.page) {
+        if let phase = model.installPhase {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(phase).font(.callout)
+            }.fixedSize()
+        } else if let version = updates.available {
+            Button {
+                guard !updates.checking, updates.available == version else { return }
+                model.installUpdate(version)
+            } label: {
                 Label("Обновиться до " + version.text, systemImage: "arrow.up.circle.fill")
             }
+            .disabled(updates.checking || model.updating || model.confirm || model.repairPrompt)
             .buttonStyle(.link).font(.callout.weight(.semibold)).fixedSize()
-            .help("Открыть страницу выпуска на GitHub. Скачивание и установка вручную.")
+            .help("Скачать обновление, проверить подпись, заменить WiFiRoute и перезапустить приложение")
         }
     }
 }
 
 struct UpdateControls: View {
+    @EnvironmentObject private var model: Model
     @EnvironmentObject private var updates: UpdateChecker
     var body: some View {
         HStack(spacing: 12) {
@@ -88,7 +99,7 @@ struct UpdateControls: View {
             }
             Spacer(minLength: 0)
             Button("Проверить сейчас") { updates.check() }
-                .buttonStyle(.bordered).disabled(updates.checking).fixedSize()
+                .buttonStyle(.bordered).disabled(updates.checking || model.installPhase != nil).fixedSize()
         }
     }
 }
@@ -187,7 +198,7 @@ struct RouteMenu: View {
                     Label("Настройки", systemImage: "gearshape").labelStyle(.iconOnly)
                 }.help("Настройки и обратная связь")
                 Button("Выйти") { NSApp.terminate(nil) }
-                    .help("Завершить WiFiRoute без снятия маршрутов").disabled(m.busy)
+                    .help("Завершить WiFiRoute без снятия маршрутов").disabled(m.busy || m.installPhase != nil)
             }.buttonStyle(.link)
         }
         .padding(16).frame(width: 310)
@@ -219,7 +230,7 @@ struct RouteSettings: View {
                 Toggle("Проверять обновления на GitHub раз в сутки", isOn: $updates.automatic)
                     .toggleStyle(.switch)
                 UpdateControls()
-                Text("Список сайтов и маршруты не передаются. Скачивание и установка вручную.")
+                Text("Кнопка «Обновиться» скачает проверенный выпуск и перезапустит WiFiRoute. Список сайтов и маршруты не передаются.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section("Обратная связь") {

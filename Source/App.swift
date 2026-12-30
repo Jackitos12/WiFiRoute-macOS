@@ -12,7 +12,7 @@ enum Action { case check, enable, off, adopt, repair }
     @Published var report = Report()
     @Published var busy = false
     @Published var checking = false
-    var updating: Bool { busy || checking }
+    var updating: Bool { busy || checking || installPhase != nil }
     @Published var confirm = false
     @Published var repairPrompt = false
     private var observers = Set<AnyCancellable>()
@@ -35,6 +35,27 @@ enum Action { case check, enable, off, adopt, repair }
 
     var canEnable: Bool { !updating && !confirm && !repairPrompt && bypass.canEnable }
     var canDisable: Bool { !updating && !confirm && !repairPrompt && bypass.canDisable }
+
+    @Published private(set) var installPhase: String?
+    func installUpdate(_ version: ReleaseVersion) {
+        guard !updating, !confirm, !repairPrompt else { return }
+        installPhase = "Проверка выпуска…"
+        Task { @MainActor in
+            do {
+                try await AppInstaller.install(version) { self.installPhase = $0 }
+                NSApp.terminate(nil)
+            } catch {
+                installPhase = nil
+                let alert = NSAlert()
+                alert.messageText = "Не удалось обновить WiFiRoute"
+                alert.informativeText = error.localizedDescription
+                alert.alertStyle = .warning
+                NSApp.activate()
+                alert.runModal()
+                refresh()
+            }
+        }
+    }
 
     private var lastCheckError = ""
     @Published var message = ""
@@ -601,7 +622,7 @@ struct Panel: View {
                     }.help("Проверить маршруты").disabled(m.updating)
                 }
             }
-            .disabled(m.busy)
+            .disabled(m.busy || m.installPhase != nil)
             .onAppear { if !m.updating { m.update() } }
     }
 }
@@ -639,6 +660,9 @@ private struct WindowFit: NSViewRepresentable {
 }
 
 private final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        AppInstaller.replacing ? .terminateCancel : .terminateNow
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
@@ -649,11 +673,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     @AppStorage("showCount") private var showCount = false
 
     var body: some Scene {
-        Window("WiFiRoute", id: "main") { Panel(m: model).background(WindowFit()).environmentObject(updates) }
+        Window("WiFiRoute", id: "main") { Panel(m: model).background(WindowFit()).environmentObject(updates).environmentObject(model) }
             .defaultSize(WindowFit.preferred)
-        Settings { RouteSettings(m: model).environmentObject(updates) }
+        Settings { RouteSettings(m: model).environmentObject(updates).environmentObject(model) }
         MenuBarExtra {
-            RouteMenu(m: model).environmentObject(updates)
+            RouteMenu(m: model).environmentObject(updates).environmentObject(model)
         } label: {
             Image(nsImage: OrbitMark.icon(count: showCount ? model.report.exceptions.count : nil))
                 .accessibilityLabel("WiFiRoute")

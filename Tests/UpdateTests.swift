@@ -21,23 +21,23 @@ private final class UpdateDefaults: UserDefaults {
         precondition(ReleaseVersion(bad) == nil)
     }
     func sample(_ tag: String = "v1.3.15", draft: Bool = false, beta: Bool = false,
-                asset: String = "WiFiRoute-1.3.15-arm64.dmg", state: String = "uploaded") -> Data {
+                asset: String = "WiFiRoute-1.3.15-arm64.dmg", state: String = "uploaded", signed: Bool = true) -> Data {
         try! JSONSerialization.data(withJSONObject: [
             "tag_name": tag, "draft": draft, "prerelease": beta, "html_url": "https://example.org/",
-            "assets": [["state": state, "name": asset, "browser_download_url": "file:///tmp/untrusted"]],
+            "assets": [["state": state, "name": asset, "browser_download_url": "file:///tmp/untrusted"]]
+                + (signed ? [["state": state, "name": asset + ".sig"]] : []),
         ])
     }
     let parsed = try! UpdateFeed.version(from: sample(), status: 200)
     precondition(parsed == new)
-    precondition(parsed.page.absoluteString == "https://github.com/Jackitos12/WiFiRoute-macOS/releases/tag/v1.3.15")
     for bad in [sample("v1.3.15-rc"), sample("x1.3.15"), sample(draft: true), sample(beta: true),
-                sample(asset: "other.dmg"), sample(state: "new"), Data(), Data("{}".utf8)] {
+                sample(signed: false), sample(asset: "other.dmg"), sample(state: "new"), Data(), Data("{}".utf8)] {
         precondition((try? UpdateFeed.version(from: bad, status: 200)) == nil)
     }
     for code in [302, 403, 404, 429, 500] {
         precondition((try? UpdateFeed.version(from: sample(), status: code)) == nil)
     }
-    print("OK · порядок версий, стабильный выпуск с DMG, фиксированная ссылка и ошибки API")
+    print("OK · порядок версий, стабильный выпуск с DMG, наличие подписи и ошибки API")
 
     func settle(_ checker: UpdateChecker) async {
         for _ in 0..<100 where checker.checking { try? await Task.sleep(for: .milliseconds(10)) }
@@ -88,5 +88,6 @@ private final class UpdateDefaults: UserDefaults {
     cancelled.automatic = false
     await Task.yield()
     precondition(!cancelled.checking && cancelled.latest == nil)
+    await testInstall()
     print("OK · автопроверка, повторный запуск, отключение, ручная проверка, отмена и повтор после ошибки")
 }
