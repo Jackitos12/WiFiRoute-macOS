@@ -44,6 +44,21 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
         selected.remove(name)
         update()
     }
+    @Published private(set) var events = (try? JSONDecoder().decode([NetworkEvent].self, from: prefs.data(forKey: "events.v1") ?? Data())) ?? []
+    @Published var retention = prefs.integer(forKey: "events.days") {
+        didSet { prefs.set(retention, forKey: "events.days"); record([]) }
+    }
+    func clearEvents() {
+        events = []
+        prefs.removeObject(forKey: "events.v1")
+    }
+    private func record(_ additions: [NetworkEvent]) {
+        let new = EventLog.retaining(additions + events, for: retention)
+        guard new != events else { return }
+        events = new
+        if new.isEmpty { prefs.removeObject(forKey: "events.v1") }
+        else if let data = try? JSONEncoder().encode(new) { prefs.set(data, forKey: "events.v1") }
+    }
     private var changeDetector = ChangeDetector()
     private let alerts = AlertDelivery()
     private var observers = Set<AnyCancellable>()
@@ -108,6 +123,7 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
     private let monitor = NWPathMonitor()
     private var pending = false
     init() {
+        record([])
         saveWatch(RouteWatch(saved: prefs.data(forKey: watchKey), names: Set(names),
                              owned: owned, known: routeSites, boot: bootKey))
         monitor.pathUpdateHandler = { [weak self] _ in
@@ -244,6 +260,20 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                 self.review = RouteReview(watch: self.watch, report: info, boot: bootKey)
                 let events = self.changeDetector.compare(info, issues: self.review.issues, error: errorText)
                 self.alerts.notify(events)
+                var history = events
+                if action != .check && errorText.isEmpty {
+                    let verb: String
+                    switch action {
+                    case .enable: verb = "Применён обход"
+                    case .off: verb = "Возвращён обычный маршрут"
+                    case .repair: verb = "Обновлён шлюз"
+                    case .adopt: verb = "Маршрут принят под управление"
+                    case .restore: verb = "Восстановление маршрутов"
+                    default: verb = ""
+                    }
+                    history.append(NetworkEvent(.bypass, verb + " · Выбор: " + list.joined(separator: ", ")))
+                }
+                self.record(history)
                 self.report = info
                 if action != .check || !errorText.isEmpty || self.message == self.lastCheckError {
                     self.message = errorText
