@@ -281,7 +281,7 @@ struct VersionFooter: View {
                             ForEach(history, id: \.version) { release in
                                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                                     Text(release.version).monospacedDigit().bold().frame(
-                                        width: 48, alignment: .leading)
+                                        width: 62, alignment: .leading)
                                     Text(release.date).monospacedDigit().foregroundStyle(.secondary)
                                         .fixedSize()
                                     Text(release.note).fixedSize(horizontal: false, vertical: true)
@@ -473,6 +473,7 @@ private struct RouteControl: View {
 struct Panel: View {
     @ObservedObject var m: Model
     @State var entry = ""
+    @State private var siteCheck: SiteCheck?
     @Environment(\.accessibilityReduceTransparency) var reduced
     var name: String { routeHost(entry) }
     func addSite() {
@@ -589,8 +590,11 @@ struct Panel: View {
                     Text("IPv6 недоступен в этой сети").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Button {
-                m.removeSite(n)
+            Button { siteCheck = SiteCheck(id: n) } label: {
+                    Image(systemName: "waveform.path.ecg").foregroundStyle(.blue)
+                }.buttonStyle(.plain).help("Проверить сайт по HTTPS").accessibilityLabel("Проверить сайт " + n)
+                Button {
+                    m.removeSite(n)
             } label: {
                 Image(systemName: "trash").foregroundStyle(.secondary)
             }
@@ -767,6 +771,7 @@ struct Panel: View {
             }
             .disabled(m.busy || m.installPhase != nil)
             .onAppear { if !m.updating { m.update() } }
+            .sheet(item: $siteCheck) { CheckView(m: m, name: $0.id) }
             .modifier(WelcomeSheet(presented: $m.welcome))
     }
 }
