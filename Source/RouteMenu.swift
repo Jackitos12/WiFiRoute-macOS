@@ -107,6 +107,8 @@ struct RouteMenu: View {
             }
             if !m.message.isEmpty {
                 Text(m.message).lineLimit(3).foregroundStyle(.red).font(.caption)
+            } else if let warning = m.report.sharedWarning {
+                Text(warning).font(.caption).foregroundStyle(.orange)
             } else if status.state == .review {
                 Text("Откройте WiFiRoute, чтобы проверить адреса и шлюз.").font(.caption)
             } else if status.state == .empty {
@@ -114,17 +116,14 @@ struct RouteMenu: View {
             } else if status.state == .external || m.report.external {
                 Text("Внешние маршруты останутся включёнными.").font(.caption)
             }
-            if status.canEnable && !m.report.plan.removals.isEmpty {
-                Text(m.report.plan.summary).font(.caption).foregroundStyle(.secondary)
+            if status.selectedCount > 0 {
+                Text("Обе команды действуют только на отмеченные сайты.").font(.caption).foregroundStyle(.secondary)
             }
             VStack(spacing: 8) {
                 Button {
                     m.update(.enable)
                 } label: {
-                    Label(
-                        status.canEnable && status.canDisable ? "Применить выбор" : "Включить обход",
-                        systemImage: "wifi"
-                    ).frame(maxWidth: .infinity)
+                    Label("Включить обход", systemImage: "wifi").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).disabled(!m.canEnable)
                 Button {
                     m.update(.off)

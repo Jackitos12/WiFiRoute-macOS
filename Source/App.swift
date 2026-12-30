@@ -23,7 +23,7 @@ enum Action { case check, enable, off, adopt, repair }
             scheduleCheck()
         }
     }
-    var bypass: BypassStatus { BypassStatus(report: report, selected: selected, owned: owned) }
+    var bypass: BypassStatus { BypassStatus(report: report, selected: selected) }
     var allSitesSelected: Bool { !names.isEmpty && names.allSatisfy(selected.contains) }
 
     func toggleAllSites() {
@@ -43,6 +43,8 @@ enum Action { case check, enable, off, adopt, repair }
     @Published var stamp = ""
     var owned =
         (try? JSONDecoder().decode(Set<Route>.self, from: prefs.data(forKey: bootKey) ?? Data())) ?? []
+    private var routeSites =
+        (try? JSONDecoder().decode([String: Set<String>].self, from: prefs.data(forKey: bootKey + "-sites") ?? Data())) ?? [:]
     private let monitor = NWPathMonitor()
     private var pending = false
     init() {
@@ -83,7 +85,8 @@ enum Action { case check, enable, off, adopt, repair }
         {
             prefs.set(names.filter(selected.contains), forKey: "selected")
         }
-        let preview = report.plan
+        let preview = report
+        let savedSites = routeSites
         let others = names.filter { !selected.contains($0) }
         let list = names.filter(selected.contains)
         let old = owned
@@ -92,10 +95,12 @@ enum Action { case check, enable, off, adopt, repair }
         DispatchQueue.global(qos: .userInitiated).async {
             var current = old
             var info = Report()
+            var associations = savedSites
             var errorText = ""
             do {
-                info = try inspect(list, current, dns: action != .off, others: others)
+                info = try inspect(list, current, others: others, known: savedSites)
                 current = info.existing
+                associations = info.bindings(for: current)
                 if action == .repair {
                     guard !fixes.isEmpty, fixes == info.repairs else {
                         throw Failure("Маршруты изменились. Проверьте их ещё раз.")
@@ -110,29 +115,26 @@ enum Action { case check, enable, off, adopt, repair }
                     current.formUnion(info.candidates.intersection(shown))
                 }
                 if action == .enable || action == .off {
-                    if action == .enable && !info.repairs.isEmpty { throw Failure("Сначала обновите шлюз") }
-                    if info.failed { throw Failure("Проверьте DNS или снимите выбор с недоступного адреса.") }
-                    if action == .enable && info.wanted.isEmpty && !info.external {
-                        throw Failure(
-                            "Нет доступных маршрутов. Для сброса нажмите «Вернуть обычный маршрут».")
-                    }
-                    if action == .enable && preview != info.plan {
-                        throw Failure(
-                            "Сеть или IP изменились. Проверьте обновлённый список и повторите применение.")
-                    }
-                    try apply(info.plan.steps, &current)
+                    let changes = try info.checkedPlan(enabling: action == .enable, preview: preview)
+                    try apply(changes.steps, &current)
                 }
             } catch { errorText = error.localizedDescription }
             if action != .check {
                 do {
-                    info = try inspect(list, current.union(old), others: others)
+                    if info.summary.ready { associations = info.bindings(for: current) }
+                    info = try inspect(list, current.union(old), others: others, known: associations)
                     if current != info.existing {
                         errorText += " Таблица маршрутов отличается от ожидаемой. Проверьте состояние."
                     }
                     current = info.existing
                 } catch { errorText += " " + error.localizedDescription }
             }
-            DispatchQueue.main.async { [current, info, errorText] in
+            if info.summary.ready { associations = info.bindings(for: current) }
+            DispatchQueue.main.async { [current, info, errorText, associations] in
+                if self.routeSites != associations, let data = try? JSONEncoder().encode(associations) {
+                    self.routeSites = associations
+                    prefs.set(data, forKey: bootKey + "-sites")
+                }
                 if self.owned != current, let encoded = try? JSONEncoder().encode(current) {
                     self.owned = current
                     prefs.set(encoded, forKey: bootKey)
@@ -228,11 +230,13 @@ struct Panel: View {
             } label: {
                 Label("Вернуть обычный маршрут", systemImage: "arrow.uturn.backward")
             }.disabled(!m.canDisable)
+                .help("Снять маршрутов: " + String(m.report.offPlan.removals.count))
             Button {
                 m.update(.enable)
             } label: {
                 Label("Применить через Wi-Fi", systemImage: "wifi")
             }.buttonStyle(.borderedProminent).disabled(!m.canEnable)
+                .help(m.report.plan.summary + " · Изменения действуют для всех программ на этих IP.")
         }.controlSize(.large)
     }
     @available(macOS 26.0, *)
@@ -244,12 +248,14 @@ struct Panel: View {
                 } label: {
                     Label("Вернуть обычный маршрут", systemImage: "arrow.uturn.backward")
                 }.buttonStyle(.glass).disabled(!m.canDisable)
+                    .help("Снять маршрутов: " + String(m.report.offPlan.removals.count))
                 Button {
                     m.update(.enable)
                 } label: {
                     Label("Применить через Wi-Fi", systemImage: "wifi")
                 }.buttonStyle(.glassProminent).tint(.blue)
                     .disabled(!m.canEnable)
+                    .help(m.report.plan.summary + " · Изменения действуют для всех программ на этих IP.")
             }
         }.controlSize(.large)
     }
@@ -420,18 +426,18 @@ struct Panel: View {
                 if #available(macOS 26.0, *) { glassActions } else { actions }
                 Spacer()
             }
-            if m.report.failed {
+            if m.selected.isEmpty {
+                Text("Отметьте сайты, для которых хотите изменить маршрут.").font(.callout).foregroundStyle(.secondary)
+            } else if let warning = m.report.sharedWarning {
+                Label(warning, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+            } else if m.report.failed {
                 Label(
-                    "Проверьте адреса с ошибкой DNS или снимите с них выбор.",
+                    "Ошибка DNS. Отключить можно только известные маршруты отмеченных сайтов.",
                     systemImage: "exclamationmark.triangle"
                 ).foregroundStyle(.orange)
-            } else if m.report.canApply {
-                Text(m.report.plan.summary + "  ·  Изменения затронут все программы на этих IP.").font(
-                    .callout)
             } else {
-                Text(
-                    "Состояние маршрута не гарантирует доступность сайта. Изменения действуют для всех программ на этих IP."
-                ).font(.callout).foregroundStyle(.secondary)
+                Text("Обе кнопки действуют только на отмеченные сайты (\(m.selected.count) из \(m.names.count)). Галочки сами по себе маршрут не меняют.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             HStack {
                 Text("Сведения о маршрутах").font(.headline)

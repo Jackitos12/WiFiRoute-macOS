@@ -38,6 +38,15 @@ func valid(_ s: String) -> Bool {
             $0.count <= 63 && $0.wholeMatch(of: /[a-z0-9]([a-z0-9-]*[a-z0-9])?/) != nil
         }
 }
+// Match alternative spellings of the same IPv6 address, including literal input.
+func normalizedIP(_ text: String) -> String {
+    var address = in6_addr()
+    guard inet_pton(AF_INET6, text, &address) == 1 else { return text }
+    var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+    guard inet_ntop(AF_INET6, &address, &buffer, socklen_t(buffer.count)) != nil else { return text }
+    return String(cString: buffer)
+}
+
 func resolve(_ name: String) throws -> [String] {
     guard valid(name) else { throw Failure("Неверный адрес") }
     if family(name) == nil {
@@ -49,7 +58,7 @@ func resolve(_ name: String) throws -> [String] {
             else { return nil }
             return String(parts[1])
         }
-        if !answers.isEmpty { return Set(answers).sorted() }
+        if !answers.isEmpty { return Set(answers.map(normalizedIP)).sorted() }
     }
     var hints = addrinfo()
     var head: UnsafeMutablePointer<addrinfo>?
@@ -63,7 +72,7 @@ func resolve(_ name: String) throws -> [String] {
         var buf = [CChar](repeating: 0, count: 1025)
         if getnameinfo(item.ai_addr, item.ai_addrlen, &buf, 1025, nil, 0, NI_NUMERICHOST) == 0 {
             let ip = String(cString: buf)
-            if family(ip) != nil { ips.insert(ip) }
+            if family(ip) != nil { ips.insert(normalizedIP(ip)) }
         }
         node = item.ai_next
     }
@@ -224,13 +233,89 @@ struct RoutePlan: Equatable {
             + removals.subtracting(replacements).map { ($0, false) }
     }
     var summary: String {
-        ["Добавить маршрутов: " + String(additions.count), "Снять: " + String(removals.count)].joined(
-            separator: "  ·  ")
+        "Добавить маршрутов: " + String(additions.count) + "  ·  Снять: " + String(removals.count)
     }
 }
 
 struct Report {
-    var plan: RoutePlan { RoutePlan(current: existing, target: wanted) }
+    // Keep the full routing table for status and ownership. Only eligible routes enter the two plans.
+    var namesByIP = [String: Set<String>]()
+    private(set) var selectedNames = Set<String>()
+    private(set) var selectedRoutes = Set<Route>()
+    private(set) var sharedIPs = Set<String>()
+    private var associations = [String: Set<String>]()
+    private var retained = Set<Route>()
+    var plan: RoutePlan { RoutePlan(current: selectedRoutes, target: wanted.union(retained)) }
+    var offPlan: RoutePlan { RoutePlan(current: selectedRoutes, target: []) }
+
+    func bindings(for routes: Set<Route>) -> [String: Set<String>] {
+        var result = [String: Set<String>]()
+        for route in routes {
+            if let sites = associations[route.ip], !sites.isEmpty {
+                result[route.ip] = sites
+            }
+        }
+        return result
+    }
+
+    mutating func scope(to selected: Set<String>, known: [String: Set<String>]) {
+        selectedNames = selected
+        associations = namesByIP
+        for route in existing {
+            // Legacy installations have only a list of routes. Never guess an unknown owner.
+            if let previous = known[route.ip], !previous.isEmpty {
+                associations[route.ip, default: []].formUnion(previous)
+            }
+        }
+        var eligible = Set<String>()
+        for (ip, sites) in associations where !sites.isDisjoint(with: selected) {
+            if sites.isSubset(of: selected) {
+                eligible.insert(ip)
+            } else {
+                sharedIPs.insert(ip)
+                lines.append("Без изменений · общий IP \(ip) · \(sites.sorted().joined(separator: ", "))")
+            }
+        }
+        selectedRoutes = existing.filter { eligible.contains($0.ip) }
+        wanted = wanted.filter { eligible.contains($0.ip) }
+        candidates = candidates.filter { eligible.contains($0.ip) }
+        repairs = repairs.filter { eligible.contains($0.old.ip) && $0.old.ip == $0.new.ip }
+
+        // A DNS change may retire an old address, but only when a replacement is ready
+        // for every affected site. A missing gateway or a DNS failure is not a reset.
+        let targets = Set(wanted.map(\.ip))
+        let covered = Set(targets.flatMap { namesByIP[$0] ?? [] })
+        for route in selectedRoutes where !targets.contains(route.ip) {
+            let owners = associations[route.ip] ?? []
+            if namesByIP[route.ip] != nil || !owners.isSubset(of: covered) {
+                retained.insert(route)
+            } else {
+                lines.append("Прежний IP отмеченного сайта · \(route.ip) → \(route.gw)")
+            }
+        }
+        for route in existing where associations[route.ip] == nil {
+            lines.append("Без изменений · \(route.ip) · сайт не определён")
+        }
+    }
+
+    var canRevert: Bool { !selectedRoutes.isEmpty }
+    var sharedWarning: String? {
+        guard !sharedIPs.isEmpty else { return nil }
+        return "Общий IP пропущен. Отметьте все сайты с этим IP. Подробности в сведениях о маршрутах."
+    }
+
+    func checkedPlan(enabling: Bool, preview: Report) throws -> RoutePlan {
+        let next = enabling ? plan : offPlan
+        guard !selectedNames.isEmpty, selectedNames == preview.selectedNames,
+            next == (enabling ? preview.plan : preview.offPlan)
+        else { throw Failure("Выбор, сеть или IP изменились. Проверьте список и повторите действие.") }
+        if enabling && failed { throw Failure("Проверьте отмеченные сайты с ошибкой DNS.") }
+        if enabling && !repairs.isEmpty { throw Failure("Сначала обновите шлюз.") }
+        guard (enabling ? canApply : canRevert) else {
+            throw Failure(sharedWarning ?? "Для отмеченных сайтов нет доступных изменений.")
+        }
+        return next
+    }
 
     var staleSites = Set<String>()
     var repairs = Set<Repair>()
@@ -242,13 +327,16 @@ struct Report {
     var partial = Set<String>()
     var wifiSites = Set<String>()
     var status = [String: String]()
-    var canApply: Bool { repairs.isEmpty && !failed && wanted != existing && (!wanted.isEmpty || external) }
+    var canApply: Bool {
+        !selectedNames.isEmpty && repairs.isEmpty && !failed && !wanted.isEmpty
+            && (!plan.additions.isEmpty || !plan.removals.isEmpty)
+    }
     var lines = [String]()
     var wanted = Set<Route>(), existing = Set<Route>(), candidates = Set<Route>()
     var failed = false, external = false
 }
-func inspect(_ names: [String], _ owned: Set<Route>, dns: Bool = true, others: [String] = []) throws -> Report
-{
+func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
+             known: [String: Set<String>] = [:]) throws -> Report {
     let ports = try run("/usr/sbin/networksetup", ["-listallhardwareports"]).components(separatedBy: "\n")
     let dev =
         ports.indices.first { ports[$0].hasSuffix(": Wi-Fi") && $0 + 1 < ports.count }
@@ -266,107 +354,106 @@ func inspect(_ names: [String], _ owned: Set<Route>, dns: Bool = true, others: [
     a.lines = [
         "Wi-Fi · \(dev)    IPv4 · \(t.defaults["inet"]?.gw ?? "нет шлюза")    IPv6 · \(t.defaults["inet6"]?.gw ?? "нет шлюза")"
     ]
-    if dns {
-        a.summary = .read(dev, !t.defaults.isEmpty)
-        var cache = [String: Lookup]()
-        for name in names + others {
-            let selected = names.contains(name)
-            do {
-                let ips = try resolve(name)
-                var active = 0
-                var unavailable = 0
-                var unknown = 0
-                var routed = 0
-                var explicit = false
-                for ip in ips {
-                    guard let f = family(ip) else { throw Failure("Некорректный IP") }
-                    if cache[ip] == nil {
-                        cache[ip] = Lookup((try? run("/sbin/route", ["-n", "get", "-" + f, ip])) ?? "")
-                    }
-                    guard let path = cache[ip] else { throw Failure("Маршрут не определён") }
-                    let iface = path.fields["interface"]
-                    let direct = path.direct(dev)
-                    if let id = iface, path.direct(id), a.summary.verified.contains(id) { routed += 1 }
-                    let managed = a.existing.first { $0.ip == ip }
-                    let g = t.defaults[f]
-                    let r = Route(ip: ip, gw: g?.gw ?? "", dev: dev)
-                    if f == "inet6", iface == nil, g == nil, managed == nil, a.summary.noIPv6 {
-                        unavailable += 1
-                        a.unavailableIPv6.insert(name)
-                    }
-                    let prior = t.hosts.first { $0.ip == ip && $0.dev == dev && $0.gw != r.gw }
-                    if let old = prior ?? managed, old != r {
-                        a.staleSites.insert(name)
-                        let replacement = r.safe ? r.gw : "нет шлюза Wi-Fi"
-                        a.lines.append("\(name)   \(ip) · устаревший шлюз \(old.gw) → \(replacement)")
-                        if selected && r.safe && old.dev == dev {
-                            a.repairs.insert(Repair(old: old, new: r))
-                        } else if selected && r.safe {
-                            a.wanted.insert(r)
-                        } else if selected && managed != nil {
-                            a.wanted.insert(old)
-                        }
-                        continue
-                    }
-                    let stale =
-                        direct && g != nil && path.fields["gateway"] != nil && path.fields["gateway"] != r.gw
-                        && path.fields["flags"]?.contains("GATEWAY") == true
-                    if stale { a.staleSites.insert(name) }
-                    var state = iface.map { "через " + $0 } ?? "маршрут не определён"
-                    if direct && !stale && g != nil {
-                        active += 1
-                        if managed != nil || t.hosts.contains(r) { explicit = true }
-                        if managed != nil {
-                            state = "Wi-Fi · под управлением"
-                            if selected { a.wanted.insert(r) }
-                        } else {
-                            state =
-                                "Wi-Fi · "
-                                + (path.fields["flags"]?.contains("HOST") == true
-                                    ? "внешний маршрут" : "уже используется")
-                            if selected {
-                                a.external = true
-                                if t.hosts.contains(r) { a.candidates.insert(r) }
-                            }
-                        }
-                    } else {
-                        if iface == nil || stale { unknown += 1 }
-                        if g == nil {
-                            state += " · нет шлюза Wi-Fi"
-                        } else if t.hosts.contains(r) || (t.blocked.contains(ip) && managed == nil) {
-                            state += " · конфликт маршрутов"
-                            if selected && managed == r { a.wanted.insert(r) }
-                        } else if selected && r.safe {
-                            a.wanted.insert(r)
-                            state += stale ? " · обновить шлюз" : " · можно применить"
-                        }
-                    }
-                    a.lines.append("\(name)   \(ip)   ·   \(state)")
+    a.summary = .read(dev, !t.defaults.isEmpty)
+    var cache = [String: Lookup]()
+    for name in names + others {
+        let selected = names.contains(name)
+        do {
+            let ips = try resolve(name)
+            for ip in ips { a.namesByIP[ip, default: []].insert(name) }
+            var active = 0
+            var unavailable = 0
+            var unknown = 0
+            var routed = 0
+            var explicit = false
+            for ip in ips {
+                guard let f = family(ip) else { throw Failure("Некорректный IP") }
+                if cache[ip] == nil {
+                    cache[ip] = Lookup((try? run("/sbin/route", ["-n", "get", "-" + f, ip])) ?? "")
                 }
-                if a.staleSites.contains(name) {
-                    a.status[name] = "Устаревший шлюз"
+                guard let path = cache[ip] else { throw Failure("Маршрут не определён") }
+                let iface = path.fields["interface"]
+                let direct = path.direct(dev)
+                if let id = iface, path.direct(id), a.summary.verified.contains(id) { routed += 1 }
+                let managed = a.existing.first { $0.ip == ip }
+                let g = t.defaults[f]
+                let r = Route(ip: ip, gw: g?.gw ?? "", dev: dev)
+                if f == "inet6", iface == nil, g == nil, managed == nil, a.summary.noIPv6 {
+                    unavailable += 1
+                    a.unavailableIPv6.insert(name)
+                }
+                let prior = t.hosts.first { $0.ip == ip && $0.dev == dev && $0.gw != r.gw }
+                if let old = prior ?? managed, old != r {
+                    a.staleSites.insert(name)
+                    let replacement = r.safe ? r.gw : "нет шлюза Wi-Fi"
+                    a.lines.append("\(name)   \(ip) · устаревший шлюз \(old.gw) → \(replacement)")
+                    if selected && r.safe && old.dev == dev {
+                        a.repairs.insert(Repair(old: old, new: r))
+                    } else if selected && r.safe {
+                        a.wanted.insert(r)
+                    } else if selected && managed != nil {
+                        a.wanted.insert(old)
+                    }
                     continue
                 }
-                if explicit { a.exceptions.insert(name) }
-                if active > 0 { a.wifiSites.insert(name) }
-                if active > 0 && active + unavailable == ips.count {
-                    a.status[name] = explicit ? "Wi-Fi — обход работает" : "Wi-Fi · без исключения"
-                } else if active > 0 {
-                    a.partial.insert(name)
-                    a.status[name] = "Wi-Fi · \(active) из \(ips.count) IP"
-                } else if routed > 0 {
-                    a.status[name] = routed == ips.count ? "VPN" : "VPN · \(routed) из \(ips.count) IP"
+                let stale =
+                    direct && g != nil && path.fields["gateway"] != nil && path.fields["gateway"] != r.gw
+                    && path.fields["flags"]?.contains("GATEWAY") == true
+                if stale { a.staleSites.insert(name) }
+                var state = iface.map { "через " + $0 } ?? "маршрут не определён"
+                if direct && !stale && g != nil {
+                    active += 1
+                    if managed != nil || t.hosts.contains(r) { explicit = true }
+                    if managed != nil {
+                        state = "Wi-Fi · под управлением"
+                        if selected { a.wanted.insert(r) }
+                    } else {
+                        state =
+                            "Wi-Fi · "
+                            + (path.fields["flags"]?.contains("HOST") == true
+                                ? "внешний маршрут" : "уже используется")
+                        if selected {
+                            a.external = true
+                            if t.hosts.contains(r) { a.candidates.insert(r) }
+                        }
+                    }
                 } else {
-                    a.status[name] = unknown > 0 ? "Не подтверждено" : "Другой маршрут"
+                    if iface == nil || stale { unknown += 1 }
+                    if g == nil {
+                        state += " · нет шлюза Wi-Fi"
+                    } else if t.hosts.contains(r) || (t.blocked.contains(ip) && managed == nil) {
+                        state += " · конфликт маршрутов"
+                        if selected && managed == r { a.wanted.insert(r) }
+                    } else if selected && r.safe {
+                        a.wanted.insert(r)
+                        state += stale ? " · обновить шлюз" : " · можно применить"
+                    }
                 }
-            } catch {
-                if selected { a.failed = true }
-                a.status[name] = "Ошибка DNS"
-                a.lines.append("\(name) · DNS · \(error.localizedDescription)")
+                a.lines.append("\(name)   \(ip)   ·   \(state)")
             }
+            if a.staleSites.contains(name) {
+                a.status[name] = "Устаревший шлюз"
+                continue
+            }
+            if explicit { a.exceptions.insert(name) }
+            if active > 0 { a.wifiSites.insert(name) }
+            if active > 0 && active + unavailable == ips.count {
+                a.status[name] = explicit ? "Wi-Fi — обход работает" : "Wi-Fi · без исключения"
+            } else if active > 0 {
+                a.partial.insert(name)
+                a.status[name] = "Wi-Fi · \(active) из \(ips.count) IP"
+            } else if routed > 0 {
+                a.status[name] = routed == ips.count ? "VPN" : "VPN · \(routed) из \(ips.count) IP"
+            } else {
+                a.status[name] = unknown > 0 ? "Не подтверждено" : "Другой маршрут"
+            }
+        } catch {
+            if selected { a.failed = true }
+            a.status[name] = "Ошибка DNS"
+            a.lines.append("\(name) · DNS · \(error.localizedDescription)")
         }
-        for r in a.existing.subtracting(a.wanted) { a.lines.append("Прежний маршрут · \(r.ip) → \(r.gw)") }
     }
+    a.scope(to: Set(names), known: known)
     return a
 }
 func script(_ steps: [(Route, Bool)]) throws -> String {
@@ -433,23 +520,25 @@ struct BypassStatus {
     let activeCount: Int
     let selectedCount: Int
 
-    init(report: Report, selected: Set<String>, owned: Set<Route>) {
+    init(report: Report, selected: Set<String>) {
         selectedCount = selected.count
         activeCount = report.exceptions.intersection(selected).count
-        canDisable = !owned.isEmpty
-        canEnable = report.summary.ready && !selected.isEmpty && report.canApply
-        if !report.summary.ready {
+        let ready = report.summary.ready && !selected.isEmpty && selected == report.selectedNames
+        canDisable = ready && report.canRevert
+        canEnable = ready && report.canApply
+        if selected.isEmpty {
+            state = .empty
+        } else if !ready {
             state = .unknown
-        } else if report.failed || !report.repairs.isEmpty || !report.staleSites.isDisjoint(with: selected) {
+        } else if report.failed || !report.repairs.isEmpty || !report.sharedIPs.isEmpty
+                    || !report.staleSites.isDisjoint(with: selected) {
             state = .review
-        } else if report.exceptions.isEmpty {
-            if !owned.isEmpty { state = .review }
-            else { state = selected.isEmpty ? .empty : .off }
-        } else if owned.isEmpty {
-            state = .external
-        } else if activeCount != selectedCount || !report.partial.isDisjoint(with: selected)
-                    || !report.exceptions.isSubset(of: selected) {
+        } else if activeCount == 0 {
+            state = report.selectedRoutes.isEmpty ? .off : .review
+        } else if activeCount != selectedCount || !report.partial.isDisjoint(with: selected) {
             state = .partial
+        } else if report.selectedRoutes.isEmpty {
+            state = .external
         } else {
             state = .active
         }
