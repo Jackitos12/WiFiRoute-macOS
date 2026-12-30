@@ -215,6 +215,10 @@ struct RouteMenu: View {
                     openWindow(id: "main")
                 }
                 Spacer()
+                GuideButton {
+                    dismiss()
+                    NSApp.activate()
+                }
                 Button {
                     dismiss()
                     NSApp.activate()

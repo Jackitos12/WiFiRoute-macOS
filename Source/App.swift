@@ -9,6 +9,7 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
 @MainActor final class Model: ObservableObject {
     @Published var names = prefs.stringArray(forKey: "names") ?? []
     @Published var selected = Set(prefs.stringArray(forKey: "selected") ?? [])
+    @Published var welcome = WelcomePolicy.shouldPresent(in: prefs)
     @Published var report = Report()
     @Published var busy = false
     @Published var checking = false
@@ -702,6 +703,9 @@ struct Panel: View {
             }
             .toolbar {
                 ToolbarItem(placement: .automatic) {
+                    GuideButton()
+                }
+                ToolbarItem(placement: .automatic) {
                     SettingsLink {
                         Label("Настройки", systemImage: "gearshape")
                     }.help("Настройки и обратная связь")
@@ -717,6 +721,7 @@ struct Panel: View {
             }
             .disabled(m.busy || m.installPhase != nil)
             .onAppear { if !m.updating { m.update() } }
+            .modifier(WelcomeSheet(presented: $m.welcome))
     }
 }
 // macOS restores the previous frame before applying a scene's default size.
@@ -768,6 +773,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     var body: some Scene {
         Window("WiFiRoute", id: "main") { Panel(m: model).background(WindowFit()).environmentObject(updates).environmentObject(model) }
             .defaultSize(WindowFit.preferred)
+            .commands { GuideCommands(welcome: $model.welcome) }
+        Window("Справка WiFiRoute", id: GuideView.windowID) { GuideView() }
+            .defaultSize(width: 860, height: 610)
+            .windowResizability(.contentMinSize)
         Settings { RouteSettings(m: model).environmentObject(updates).environmentObject(model) }
         MenuBarExtra {
             RouteMenu(m: model).environmentObject(updates).environmentObject(model)

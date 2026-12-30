@@ -182,5 +182,6 @@ precondition(!diagnosticText.contains(beta) && !diagnosticText.contains(b.ip) &&
 precondition(Report().diagnosticReport(version: "1", checkedAt: instant, error: "Нет сети").contains("Нет сети"))
 print("OK · текст диагностики и отчёт, IPv4/IPv6, общий IP, DNS, фильтрация выбора и небезопасного ввода")
 
+testGuide()
 testRouteWatch()
 await testUpdates()
