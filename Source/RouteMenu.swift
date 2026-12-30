@@ -126,7 +126,17 @@ struct RouteMenu: View {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable().frame(width: 40, height: 40)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("WiFiRoute").font(.headline)
+                    HStack(spacing: 6) {
+                        Text("WiFiRoute").font(.headline)
+                        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                            Text(version)
+                                .font(.caption.weight(.medium)).monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.primary.opacity(0.08), in: Capsule())
+                                .accessibilityLabel("Установленная версия " + version)
+                        }
+                    }
                     HStack(spacing: 6) {
                         Circle().fill(tint).frame(width: 8, height: 8)
                         Text(m.busy ? "Обновление…" : status.title).font(.callout)

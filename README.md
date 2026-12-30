@@ -4,9 +4,9 @@
 
 **Открывайте выбранные сайты через Wi-Fi, оставляя VPN включённым.** WiFiRoute показывает, через какой интерфейс Mac отправляет трафик к каждому адресу, и позволяет добавить или убрать исключение без команд в Терминале.
 
-## [Скачать WiFiRoute 1.3.16 для macOS · DMG, 2,6 МБ](https://github.com/Jackitos12/WiFiRoute-macOS/releases/download/v1.3.16/WiFiRoute-1.3.16-arm64.dmg)
+## [Скачать WiFiRoute 1.3.17 для macOS · DMG, 2,6 МБ](https://github.com/Jackitos12/WiFiRoute-macOS/releases/download/v1.3.17/WiFiRoute-1.3.17-arm64.dmg)
 
-**Mac с чипом Apple (M1 или новее) · macOS 14 или новее.** Для установки Xcode не нужен. [Все выпуски](https://github.com/Jackitos12/WiFiRoute-macOS/releases) · [Контрольная сумма SHA-256](https://github.com/Jackitos12/WiFiRoute-macOS/releases/download/v1.3.16/SHA256SUMS.txt)
+**Mac с чипом Apple (M1 или новее) · macOS 14 или новее.** Для установки Xcode не нужен. [Все выпуски](https://github.com/Jackitos12/WiFiRoute-macOS/releases) · [Контрольная сумма SHA-256](https://github.com/Jackitos12/WiFiRoute-macOS/releases/download/v1.3.17/SHA256SUMS.txt)
 
 1. Откройте скачанный DMG и перетащите **WiFiRoute** на папку **Applications** («Программы») в том же окне.
 2. Извлеките образ и откройте **WiFiRoute** из «Программ».
@@ -49,9 +49,11 @@
 
 ## Управление из строки меню
 
-<img src="docs/images/menu.png" width="310" alt="Панель WiFiRoute в строке меню с кнопками включения и выключения обхода">
+Нажмите значок WiFiRoute в строке меню macOS. Рядом с названием приложения теперь виден номер установленной версии. После перезапуска здесь можно проверить, что обновление установилось.
 
-Нажмите значок Wi-Fi со стрелкой в верхней строке macOS. Панель показывает состояние VPN и количество выбранных сайтов с отдельным маршрутом.
+<img src="docs/images/menu.png" width="310" alt="Версия WiFiRoute и кнопки управления обходом в строке меню">
+
+Панель показывает состояние VPN и количество выбранных сайтов с отдельным маршрутом.
 
 - **Включить обход** направляет через Wi-Fi только отмеченные в окне сайты.
 - **Выключить обход** снимает управляемые маршруты только отмеченных сайтов. Галочки и внешние маршруты сохраняются. Клиент VPN продолжает работать.
