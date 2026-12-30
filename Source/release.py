@@ -22,5 +22,14 @@ if rows[0].get("hash")!=h.hexdigest():
 data["CFBundleShortVersionString"]=rows[0]["version"]
 data["CFBundleVersion"]=str(rows[0]["build"])
 out=Path(sys.argv[1])
+label=data["CFBundleIdentifier"]+".recovery"
+daemons=out/"Library/LaunchDaemons"
+daemons.mkdir(parents=True,exist_ok=True)
+(daemons/(label+".plist")).write_bytes(plistlib.dumps({
+    "Label":label,
+    "BundleProgram":"Contents/MacOS/WiFiRoute",
+    "ProgramArguments":["WiFiRoute","--recovery-service"],
+    "MachServices":{label:True}
+}))
 (out/"Info.plist").write_bytes(plistlib.dumps(data))
 (out/"Resources/History.json").write_text(json.dumps(rows,ensure_ascii=False,indent=2)+"\n")

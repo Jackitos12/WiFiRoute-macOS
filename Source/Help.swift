@@ -204,7 +204,7 @@ private struct GuideIllustration: View {
                         .foregroundStyle(.indigo).accessibilityLabel("Mac")
                     VStack(alignment: .leading, spacing: 12) {
                         path("example.org", "wifi", bi("Через Wi-Fi", "Via Wi-Fi"), .green)
-                        path(bi("Другие IP", "Other IPs"), "lock.shield.fill", "Через VPN", .blue)
+                        path(bi("Другие IP", "Other IPs"), "lock.shield.fill", bi("Через VPN","Via VPN"), .blue)
                     }
                 }
             case .addresses:

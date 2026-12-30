@@ -26,6 +26,8 @@ extension Model {
         checkpoint()
         restoringList = true
         defer { restoringList = false }
+        recovery.enabled = false
+        recovery.forget(Set(names).subtracting(archive.names))
         names = archive.names
         groups = archive.groups
         selected = archive.selected

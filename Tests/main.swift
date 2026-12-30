@@ -197,6 +197,7 @@ for rows in 4...8 {
     precondition(SiteListSize.height(fitting: threshold - 0.5) == CGFloat(max(4, rows - 1)) * SiteListSize.row)
 }
 print("OK · список от четырёх до восьми полных строк при уменьшении и увеличении окна")
+try testRecovery()
 try testArchive()
 testChanges()
 testGroups()

@@ -246,6 +246,7 @@ struct RouteSettings: View {
     var body: some View {
         Form {
             AppearanceOptions()
+            RecoverySettings(m: m)
             StartupSettings()
             EventSettings(m: m)
             BackupSettings(m: m)
@@ -255,7 +256,7 @@ struct RouteSettings: View {
                         Text(displayText(interval.title)).tag(interval)
                     }
                 }
-                Text(bi("После запуска, смены сети и выхода из сна WiFiRoute проверяет обход. Знак «!» в строке меню означает, что нужно проверить маршруты. Изменения требуют вашего подтверждения.", "WiFiRoute checks routes on launch, wake and network changes. A ! in the menu bar means a route needs attention."))
+                Text(bi("После запуска, смены сети и выхода из сна WiFiRoute проверяет обход. Знак «!» в строке меню означает, что нужно проверить маршруты. Без активного правила восстановление нужно подтвердить вручную.", "WiFiRoute checks routes on launch, wake and network changes. A ! in the menu bar means a route needs attention."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section(bi("Строка меню", "Menu bar")) {

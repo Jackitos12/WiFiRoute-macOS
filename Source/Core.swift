@@ -193,7 +193,7 @@ struct NetworkSummary {
             nwi: try? run("/usr/sbin/scutil", ["--nwi"]), dev: dev, gateway: gateway, paths: paths)
     }
 }
-struct Repair: Hashable {
+struct Repair: Codable, Hashable {
     let old: Route, new: Route
     var description: String { "\(old.ip) · \(old.gw) → \(new.gw)" }
     func command(index: Int) throws -> String {
@@ -218,7 +218,7 @@ struct Repair: Hashable {
     }
 }
 // A plan is a snapshot. Never apply an unseen change after DNS or Wi-Fi changes.
-struct RoutePlan: Equatable {
+struct RoutePlan: Codable, Equatable {
     let additions: Set<Route>
     let removals: Set<Route>
     init(current: Set<Route>, target: Set<Route>) {

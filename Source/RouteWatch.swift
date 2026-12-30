@@ -42,7 +42,7 @@ struct RouteWatch: Codable, Equatable {
     }
 }
 
-struct Restoration: Equatable {
+struct Restoration: Codable, Equatable {
     let sites: Set<String>
     let selection: Set<String>
     let addresses: [String: Set<String>]

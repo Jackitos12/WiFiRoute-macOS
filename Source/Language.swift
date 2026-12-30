@@ -64,7 +64,7 @@ extension GuideTopic {
             .init("Subdomains","Paths are ignored. Sign-in and API hosts may use separate IPs. Add them individually."),
             .init("Related domains","Use the pulse icon and Check DNS. Review suggestions before adding them. Links may be unrelated and scripts may load more domains after sign-in.")])
         case .selection: return ("Selection","Try the example without changing your network.",[
-            .init("Checkboxes","Both buttons affect all checked sites, including hidden ones. Unchecking does not turn off an active bypass."),
+            .init("Checkboxes","Both buttons affect all checked sites, including hidden ones. Unchecking keeps active routes but excludes sites from automatic recovery."),
             .init("Groups","Use the toolbar folder to search and create groups. Drag a site onto a group. Right-click to move it back."),
             .init("Backups","Settings can export or restore lists. The JSON contains site names. Keep it private.")])
         case .indicators: return ("Indicators","Check the actual routes separately from site availability.",[
@@ -72,6 +72,7 @@ extension GuideTopic {
             .init("IPv6","Expand Route details to check both IP families. An unavailable IPv6 network may still support IPv4.")])
         case .monitoring: return ("Monitoring","Review changes after sleep or switching networks.",[
             .init("Restore","Select affected sites and inspect the proposed changes. Shared routes may require selecting all affected sites."),
+            .init("Automatic recovery","Approve the helper, save rules and enable automatic recovery. Only selected managed sites qualify. Pause removes routes temporarily. Use Restore after the pause without a rule."),
             .init("Settings","Configure login, notifications and local log retention. Turning off the log clears previous entries.")])
         case .problems: return ("Troubleshooting","Check DNS, HTTPS and IP routing.",[
             .init("HTTPS","The pulse icon checks the home page without signing in. A 403 response means the server denied access."),

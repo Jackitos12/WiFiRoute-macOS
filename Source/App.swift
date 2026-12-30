@@ -5,10 +5,44 @@ import SwiftUI
 let prefs = UserDefaults.standard
 let bootKey =
     "routes-" + ((try? run("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"])) ?? UUID().uuidString)
-enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restoration) }
+enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restoration), pause(Int), automatic(RecoveryRequest) }
 @MainActor final class Model: ObservableObject {
     @Published var names = prefs.stringArray(forKey: "names") ?? []
     @Published var selected = Set(prefs.stringArray(forKey: "selected") ?? [])
+    @Published var recovery = (try? JSONDecoder().decode(RecoveryRules.self, from: prefs.data(forKey: "recovery.v2") ?? Data())) ?? RecoveryRules() {
+        didSet {
+            if let data = try? JSONEncoder().encode(recovery) { prefs.set(data, forKey: "recovery.v2") }
+        }
+    }
+    var lastRecovery = Date.distantPast
+    var pauseNames: Set<String> {
+        Set(report.bindings(for: report.selectedRoutes).values.flatMap { $0 })
+    }
+    var canPause: Bool {
+        !updating && !prompting && report.selectedNames == selected &&
+            report.sharedIPs.isEmpty && !report.failed && report.canRevert &&
+            !pauseNames.isEmpty && pauseNames.isSubset(of: watch.sites.keys) &&
+            (recovery.pauseUntil ?? .distantPast) <= Date()
+    }
+
+    private func tryRecovery() {
+        guard recovery.enabled, !prompting, !updating, !restoringList,
+              Date().timeIntervalSince(lastRecovery) >= 90,
+              report.selectedNames == selected, !review.issues.isEmpty else { return }
+        let ssid = recovery.networks.isEmpty ? nil : RecoveryService.ssid
+        guard let plan = recovery.plan(ssid: ssid, report: report, watch: watch, boot: bootKey, now: Date()) else { return }
+        let job = RecoveryRequest(names: names, checked: selected, watch: watch, owned: owned, bindings: routeSites,
+                                  rules: recovery, ssid: ssid, boot: bootKey, plan: plan)
+        lastRecovery = Date()
+        do {
+            try job.validateInputs()
+            guard RecoveryService.service.status == .enabled else {
+                throw Failure(bi("Разрешите помощник или восстановите вручную.","Approve the helper or restore manually."))
+            }
+            update(.automatic(job))
+        } catch { message = error.localizedDescription }
+    }
+
     @Published var backups = (try? JSONDecoder().decode([SiteArchive].self, from: prefs.data(forKey: "listBackups.v1") ?? Data())) ?? []
     var restoringList = false
     @Published var groups = (try? JSONDecoder().decode(SiteGroups.self, from: prefs.data(forKey: "groups.v1") ?? Data())) ?? SiteGroups() {
@@ -46,6 +80,7 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
         defer { restoringList = false }
         var next = watch
         next.forget([name])
+        recovery.forget([name])
         saveWatch(next)
         groups.membership[name] = nil
         names.removeAll { $0 == name }
@@ -190,6 +225,27 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                 info = try inspect(list, current, others: others, known: savedSites)
                 current = info.existing
                 associations = info.bindings(for: current)
+                if case let .automatic(job) = action {
+                    try job.validate(info, at: Date())
+                    guard current == job.owned, associations == job.bindings else {
+                        throw Failure("Маршруты изменились. Автовосстановление остановлено.")
+                    }
+                    let reply = try RecoveryService.send(job)
+                    let allowed = old.union(job.plan.changes.additions).union(job.plan.repairs.map(\.new))
+                    guard reply.owned.isSubset(of: allowed) else { throw Failure("Проверьте ответ помощника.") }
+                    current = reply.owned
+                    touched = job.plan.sites
+                    if !reply.failure.isEmpty { throw Failure(reply.failure) }
+                }
+                if case let .pause(minutes) = action {
+                    let changes = try info.checkedPlan(enabling: false, preview: preview)
+                    let sites = Set(info.bindings(for: info.selectedRoutes).values.flatMap { $0 })
+                    guard [15,30,60].contains(minutes), !sites.isEmpty, !info.failed, info.sharedIPs.isEmpty,
+                          sites.isSubset(of: baseline.sites.keys),
+                          info.bindings(for: info.selectedRoutes) == preview.bindings(for: preview.selectedRoutes)
+                    else { throw Failure("Изменились условия паузы. Повторите проверку.") }
+                    try apply(changes.steps, &current)
+                }
                 if case let .restore(plan) = action {
                     try plan.validate(RouteReview(watch: baseline, report: info, boot: bootKey).restore)
                     touched = plan.sites
@@ -265,7 +321,25 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                     self.update()
                     return
                 }
-                self.review = RouteReview(watch: self.watch, report: info, boot: bootKey)
+                if (self.recovery.pauseUntil ?? .distantFuture) <= Date() {
+                    self.recovery.pauseUntil = nil
+                    self.recovery.paused = []
+                    self.lastRecovery = .distantPast
+                }
+                if case let .pause(minutes) = action, errorText.isEmpty {
+                    self.recovery.paused = Set(preview.bindings(for: preview.selectedRoutes).values.flatMap { $0 })
+                    self.recovery.pauseUntil = Date().addingTimeInterval(TimeInterval(minutes * 60))
+                }
+                if action == .off && errorText.isEmpty {
+                    self.recovery.forget(Set(list).subtracting(self.watch.sites.keys))
+                }
+                if action == .enable && errorText.isEmpty {
+                    self.recovery.paused.subtract(list)
+                    if self.recovery.paused.isEmpty { self.recovery.pauseUntil = nil }
+                }
+                var visible = self.watch
+                if (self.recovery.pauseUntil ?? .distantPast) > Date() { visible.forget(self.recovery.paused) }
+                self.review = RouteReview(watch: visible, report: info, boot: bootKey)
                 let events = self.changeDetector.compare(info, issues: self.review.issues, error: errorText)
                 self.alerts.notify(events)
                 var history = events
@@ -276,6 +350,8 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                     case .off: verb = bi("Возвращён обычный маршрут", "Normal route restored")
                     case .repair: verb = bi("Обновлён шлюз", "Gateway updated")
                     case .adopt: verb = bi("Маршрут принят под управление", "Route adopted")
+                    case .automatic: verb = bi("Автовосстановление","Automatic recovery")
+                    case .pause: verb = bi("Пауза обхода","Bypass paused")
                     case .restore: verb = bi("Восстановление маршрутов", "Restoring routes")
                     default: verb = ""
                     }
@@ -288,6 +364,7 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                 }
                 self.lastCheckError = action == .check ? errorText : ""
                 self.checkedAt = Date()
+                if action == .check && errorText.isEmpty && !self.pending { self.tryRecovery() }
                 if self.pending {
                     self.pending = false
                     self.update()
@@ -654,6 +731,8 @@ struct Panel: View {
                     .foregroundStyle(stale ? Color.red : ok ? Color.green : Color.primary)
                 if let issue {
                     Text(displayText(issue)).font(.caption).foregroundStyle(.orange)
+                } else if m.recovery.paused.contains(n), let until = m.recovery.pauseUntil, until > Date() {
+                    Text(bi("Пауза до ","Paused until ") + until.formatted(date:.omitted,time:.shortened)).font(.caption)
                 } else if m.report.unavailableIPv6.contains(n) {
                     Text(bi("IPv6 недоступен в этой сети", "IPv6 unavailable on this network")).font(.caption).foregroundStyle(.secondary)
                 }
@@ -757,7 +836,7 @@ struct Panel: View {
                         .fixedSize()
                         .disabled(m.names.isEmpty || m.confirm || m.repairPrompt)
                         .accessibilityIdentifier("toggleAllSites")
-                        .help(bi("Изменить все галочки в списке без изменения маршрутов", "Change all checkboxes without changing routes"))
+                        .help(bi("Изменить выбор всех сайтов", "Change selection of all sites"))
                 }.padding(.horizontal, 12)
                 if !entry.isEmpty {
                     Text(
@@ -779,6 +858,7 @@ struct Panel: View {
             HStack {
                 Spacer()
                 if #available(macOS 26.0, *) { glassActions } else { actions }
+                PauseControl(m: m)
                 Spacer()
             }
             if m.selected.isEmpty {
@@ -791,8 +871,14 @@ struct Panel: View {
                     systemImage: "exclamationmark.triangle"
                 ).foregroundStyle(.orange)
             } else {
+                if m.recovery.enabled {
+                    Text(bi("Автовосстановление включено. Отмеченные сайты из правил могут восстановиться при проверке.",
+                            "Auto recovery is on. Checked sites in your rules may be restored during checks."))
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
                 Text(bi("Обе кнопки действуют только на отмеченные сайты (\(m.selected.count) из \(m.names.count)). Галочки сами по себе маршрут не меняют.", "Both buttons affect checked sites only (\(m.selected.count) of \(m.names.count)). Checking a box does not change routes."))
                     .font(.callout).foregroundStyle(.secondary)
+                }
             }
             RouteDiagnostics(m: m)
             if !m.report.candidates.isEmpty {
@@ -906,7 +992,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
-@main struct WiFiRoute: App {
+struct WiFiRoute: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = Model()
     @StateObject private var updates = UpdateChecker()
