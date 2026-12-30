@@ -24,6 +24,7 @@ func testGuide() {
     precondition(all.count == 8 && Set(all.map(\.id)).count == all.count)
     precondition(GuideTopic.matching("   ") == all && GuideTopic.matching("zzzzzz").isEmpty)
     for topic in all {
+        precondition(!topic.english.2.isEmpty && !topic.english.0.isEmpty)
         precondition(!topic.tips.isEmpty && !topic.lead.isEmpty && !topic.symbol.isEmpty)
         precondition(GuideTopic.matching(topic.rawValue).contains(topic))
         precondition(topic.tips.allSatisfy { !$0.title.isEmpty && !$0.text.isEmpty })

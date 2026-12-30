@@ -6,9 +6,9 @@ struct GuideCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .help) {
-            Button("Справка WiFiRoute") { openWindow(id: GuideView.windowID) }
+            Button(bi("Справка WiFiRoute", "WiFiRoute Help")) { openWindow(id: GuideView.windowID) }
                 .keyboardShortcut("?", modifiers: .command)
-            Button("Показать приветствие") {
+            Button(bi("Показать приветствие", "Show welcome screen")) {
                 openWindow(id: "main")
                 welcome = true
             }
@@ -25,10 +25,10 @@ struct GuideButton: View {
             beforeOpening()
             openWindow(id: GuideView.windowID)
         } label: {
-            Label("Справка WiFiRoute", systemImage: "questionmark.circle").labelStyle(.iconOnly)
+            Label(bi("Справка WiFiRoute", "WiFiRoute Help"), systemImage: "questionmark.circle").labelStyle(.iconOnly)
         }
         .accessibilityIdentifier("openGuide")
-        .help("Справка WiFiRoute")
+        .help(bi("Справка WiFiRoute", "WiFiRoute Help"))
     }
 }
 
@@ -61,24 +61,24 @@ struct WelcomeView: View {
             VStack(spacing: 6) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable().frame(width: 84, height: 84).accessibilityHidden(true)
-                Text("Добро пожаловать в WiFiRoute").font(.title.bold())
-                Text("Открывайте выбранные сайты через Wi-Fi,\nоставляя свой VPN включённым.")
+                Text(bi("Добро пожаловать в WiFiRoute", "Welcome to WiFiRoute")).font(.title.bold())
+                Text(bi("Открывайте выбранные сайты через Wi-Fi,\nоставляя свой VPN включённым.", "Route selected sites via Wi-Fi\nwhile keeping your VPN connected."))
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 13) {
-                step("wifi", "Подключитесь к Wi-Fi и включите свой VPN.")
-                step("globe", "Добавьте ссылку или домен и отметьте нужные сайты.")
-                step("checkmark.circle", "Нажмите «Применить через Wi-Fi» и проверьте статус.")
+                step("wifi", bi("Подключитесь к Wi-Fi и включите свой VPN.", "Connect to Wi-Fi and enable your VPN."))
+                step("globe", bi("Добавьте ссылку или домен и отметьте нужные сайты.", "Add a URL or domain and select sites."))
+                step("checkmark.circle", bi("Нажмите «Применить через Wi-Fi» и проверьте статус.", "Choose Apply via Wi-Fi and check status."))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-            Text("Обход действует на все подключения к тому же IP. Если сайт использует поддомены для входа или загрузки данных, добавьте их отдельно.")
+            Text(bi("Обход действует на все подключения к тому же IP. Если сайт использует поддомены для входа или загрузки данных, добавьте их отдельно.", "A route affects all connections to the same IP. Add sign-in and data subdomains separately."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Открыть справку") { finish(true) }
+                Button(bi("Открыть справку", "Open Help")) { finish(true) }
                     .accessibilityIdentifier("welcomeHelp")
                 Spacer()
-                Button("Начать работу") { finish(false) }
+                Button(bi("Начать работу", "Get started")) { finish(false) }
                     .accessibilityIdentifier("welcomeStart")
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }.controlSize(.large)
@@ -109,22 +109,22 @@ struct GuideView: View {
             VStack(spacing: 8) {
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Поиск по справке", text: $query).textFieldStyle(.plain)
+                    TextField(bi("Поиск по справке", "Search help"), text: $query).textFieldStyle(.plain)
                         .accessibilityIdentifier("guideSearch")
                     if !query.isEmpty {
                         Button { selection = current ?? .start; query = "" } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }.buttonStyle(.plain).accessibilityLabel("Очистить поиск")
+                        }.buttonStyle(.plain).accessibilityLabel(bi("Очистить поиск", "Clear search"))
                     }
                 }
                 .padding(8).background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
                 .padding(.horizontal, 12).padding(.top, 14)
                 List(results, selection: Binding(get: { current }, set: { if let value = $0 { selection = value } })) { item in
-                    Label(item.rawValue, systemImage: item.symbol)
+                    Label(item.heading, systemImage: item.symbol)
                         .padding(.vertical, 5).tag(item)
                 }
                 .listStyle(.sidebar).scrollContentBackground(.hidden)
-                Label("Доступно без интернета", systemImage: "book.closed")
+                Label(bi("Доступно без интернета", "Available offline"), systemImage: "book.closed")
                     .font(.caption).foregroundStyle(.secondary).padding(.bottom, 16)
             }.frame(width: 215).background(.thinMaterial)
             Divider()
@@ -134,11 +134,11 @@ struct GuideView: View {
                 }.id(current)
             } else {
                 ContentUnavailableView {
-                    Label("Ничего не найдено", systemImage: "magnifyingglass")
+                    Label(bi("Ничего не найдено", "Nothing found"), systemImage: "magnifyingglass")
                 } description: {
-                    Text("Попробуйте «DNS», «галочки» или «обновления».")
+                    Text(bi("Попробуйте «DNS», «галочки» или «обновления».", "Try DNS, selection or updates."))
                 } actions: {
-                    Button("Все разделы") { query = ""; selection = .start }
+                    Button(bi("Все разделы", "All topics")) { query = ""; selection = .start }
                 }
             }
         }
@@ -148,11 +148,11 @@ struct GuideView: View {
     private func article(_ topic: GuideTopic) -> some View {
         VStack(alignment: .leading, spacing: 19) {
             VStack(alignment: .leading, spacing: 5) {
-                Text(topic.rawValue).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                Text(topic.lead).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(topic.heading).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text(topic.intro).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             GuideIllustration(topic: topic)
-            ForEach(Array(topic.tips.enumerated()), id: \.offset) { index, tip in
+            ForEach(Array(topic.instructions.enumerated()), id: \.offset) { index, tip in
                 HStack(alignment: .top, spacing: 11) {
                     if topic == .start && index < 3 {
                         Text(String(index + 1)).font(.headline).foregroundStyle(Color.accentColor)
@@ -170,14 +170,14 @@ struct GuideView: View {
                     if i > 0 {
                         let previous = GuideTopic.allCases[i - 1]
                         Button { open(previous) } label: {
-                            Label(previous.rawValue, systemImage: "chevron.left")
+                            Label(previous.heading, systemImage: "chevron.left")
                         }
                     }
                     Spacer()
                     if i + 1 < GuideTopic.allCases.count {
                         let next = GuideTopic.allCases[i + 1]
                         Button { open(next) } label: {
-                            HStack { Text(next.rawValue); Image(systemName: "chevron.right") }
+                            HStack { Text(next.heading); Image(systemName: "chevron.right") }
                         }
                     }
                 }.buttonStyle(.link)
@@ -203,29 +203,29 @@ private struct GuideIllustration: View {
                     Image(systemName: "laptopcomputer").font(.system(size: 38))
                         .foregroundStyle(.indigo).accessibilityLabel("Mac")
                     VStack(alignment: .leading, spacing: 12) {
-                        path("example.org", "wifi", "Через Wi-Fi", .green)
-                        path("Другие IP", "lock.shield.fill", "Через VPN", .blue)
+                        path("example.org", "wifi", bi("Через Wi-Fi", "Via Wi-Fi"), .green)
+                        path(bi("Другие IP", "Other IPs"), "lock.shield.fill", "Через VPN", .blue)
                     }
                 }
             case .addresses:
                 VStack(spacing: 12) {
                     path("example.org/profile", "globe", "example.org", .blue)
-                    path("Вход на сайт", "person.crop.circle", "login.example.org", .indigo)
+                    path(bi("Вход на сайт", "Sign in"), "person.crop.circle", "login.example.org", .indigo)
                 }
             case .selection:
                 GuidePractice()
             case .indicators:
                 VStack(alignment: .leading, spacing: 10) {
-                    path("example.org", "checkmark.circle.fill", "Wi-Fi — обход работает", .green)
+                    path("example.org", "checkmark.circle.fill", bi("Wi-Fi — обход работает", "Wi-Fi — bypass active"), .green)
                     path("login.example.org", "circle", "VPN", .blue)
-                    path("api.example.org", "exclamationmark.triangle.fill", "Изменился IP сайта", .orange)
+                    path("api.example.org", "exclamationmark.triangle.fill", bi("Изменился IP сайта", "Site IP changed"), .orange)
                 }
             case .monitoring:
-                path("Изменился IP сайта", "arrow.clockwise.circle.fill", "Восстановить (1)", .orange)
+                path(bi("Изменился IP сайта", "Site IP changed"), "arrow.clockwise.circle.fill", bi("Восстановить (1)", "Restore (1)"), .orange)
             case .problems:
-                path("Проверить маршруты", "list.bullet.rectangle", "Сведения о маршрутах", .blue)
+                path(bi("Проверить маршруты", "Check routes"), "list.bullet.rectangle", bi("Сведения о маршрутах", "Route details"), .blue)
             case .updates:
-                path("Проверить сейчас", "arrow.down.circle.fill", "Обновиться до …", .blue)
+                path(bi("Проверить сейчас", "Check now"), "arrow.down.circle.fill", bi("Обновиться до …", "Update to …"), .blue)
             case .contact:
                 HStack(spacing: 12) {
                     Image(systemName: "envelope.fill").foregroundStyle(.blue).font(.title)
@@ -268,13 +268,13 @@ private struct GuidePractice: View {
             }
             Divider()
             HStack {
-                Button("Вернуть обычный маршрут") { demo.apply(false) }
+                Button(bi("Вернуть обычный маршрут", "Restore normal route")) { demo.apply(false) }
                     .disabled(demo.active.isDisjoint(with: demo.selected))
-                Button("Применить через Wi-Fi") { demo.apply(true) }
+                Button(bi("Применить через Wi-Fi", "Apply via Wi-Fi")) { demo.apply(true) }
                     .disabled(demo.selected.isSubset(of: demo.active))
                 Spacer(minLength: 0)
                 Button { demo = GuideDemo() } label: { Image(systemName: "arrow.counterclockwise") }
-                    .help("Сбросить учебный пример").accessibilityLabel("Сбросить учебный пример")
+                    .help(bi("Сбросить учебный пример", "Reset exercise")).accessibilityLabel(bi("Сбросить учебный пример", "Reset exercise"))
             }
         }
     }

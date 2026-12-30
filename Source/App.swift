@@ -95,14 +95,14 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
     }
     var disableHint: String {
         let count = watch.missing(in: report).count
-        return "Снять маршрутов: \(report.offPlan.removals.count)" +
-            (count == 0 ? "" : " · Отключить напоминания о пропавших маршрутах (\(count))")
+        return bi("Снять маршрутов: \(report.offPlan.removals.count)", "Remove routes: \(report.offPlan.removals.count)") +
+            (count == 0 ? "" : bi(" · Отключить напоминания о пропавших маршрутах (\(count))", " · Forget missing routes (\(count))"))
     }
 
     @Published private(set) var installPhase: String?
     func installUpdate(_ version: ReleaseVersion) {
         guard !updating, !prompting else { return }
-        installPhase = "Проверка выпуска…"
+        installPhase = bi("Проверка выпуска…", "Checking release…")
         Task { @MainActor in
             do {
                 try await AppInstaller.install(version) { self.installPhase = $0 }
@@ -110,7 +110,7 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
             } catch {
                 installPhase = nil
                 let alert = NSAlert()
-                alert.messageText = "Не удалось обновить WiFiRoute"
+                alert.messageText = bi("Не удалось обновить WiFiRoute", "Could not update WiFiRoute")
                 alert.informativeText = error.localizedDescription
                 alert.alertStyle = .warning
                 NSApp.activate()
@@ -197,7 +197,7 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                 }
                 if action == .repair {
                     guard !fixes.isEmpty, fixes == info.repairs else {
-                        throw Failure("Маршруты изменились. Проверьте их ещё раз.")
+                        throw Failure(bi("Маршруты изменились. Проверьте их ещё раз.", "Routes changed. Check them again."))
                     }
                     touched = Set(fixes.flatMap { info.namesByIP[$0.old.ip] ?? [] })
                     try apply([], &current, repairs: fixes)
@@ -230,7 +230,7 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                     }
                     info = try inspect(list, current.union(old), others: others, known: associations)
                     if current != info.existing {
-                        errorText += " Таблица маршрутов отличается от ожидаемой. Проверьте состояние."
+                        errorText += bi(" Таблица маршрутов отличается от ожидаемой. Проверьте состояние.", " Route table differs from expected. Check again.")
                     }
                     current = info.existing
                 } catch {
@@ -272,14 +272,14 @@ enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restora
                 if action != .check && errorText.isEmpty {
                     let verb: String
                     switch action {
-                    case .enable: verb = "Применён обход"
-                    case .off: verb = "Возвращён обычный маршрут"
-                    case .repair: verb = "Обновлён шлюз"
-                    case .adopt: verb = "Маршрут принят под управление"
-                    case .restore: verb = "Восстановление маршрутов"
+                    case .enable: verb = bi("Применён обход", "Bypass applied")
+                    case .off: verb = bi("Возвращён обычный маршрут", "Normal route restored")
+                    case .repair: verb = bi("Обновлён шлюз", "Gateway updated")
+                    case .adopt: verb = bi("Маршрут принят под управление", "Route adopted")
+                    case .restore: verb = bi("Восстановление маршрутов", "Restoring routes")
                     default: verb = ""
                     }
-                    history.append(NetworkEvent(.bypass, verb + " · Выбор: " + list.joined(separator: ", ")))
+                    history.append(NetworkEvent(.bypass, verb + bi(" · Выбор: ", " · Selection: ") + list.joined(separator: ", ")))
                 }
                 self.record(history)
                 self.report = info
@@ -309,19 +309,19 @@ struct VersionFooter: View {
         return entries
     }()
     var body: some View {
-        Button("Версия " + version) { show.toggle() }
+        Button(bi("Версия ", "Version ") + version) { show.toggle() }
             .buttonStyle(.link).font(.callout).fixedSize()
-            .help("История версий WiFiRoute")
+            .help(bi("История версий WiFiRoute", "WiFiRoute release history"))
             .popover(isPresented: $show, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text("WiFiRoute " + version).font(.title2.bold())
                         Spacer()
-                        Text("Сборка " + build).foregroundStyle(.secondary)
+                        Text(bi("Сборка ", "Build ") + build).foregroundStyle(.secondary)
                     }
                     UpdateControls()
                     Divider()
-                    Text("Время по Москве · ≈ по первому запуску").font(.caption).foregroundStyle(.secondary)
+                    Text(bi("Время по Москве · ≈ по первому запуску", "Moscow time · ≈ first launch")).font(.caption).foregroundStyle(.secondary)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 13) {
                             ForEach(history, id: \.version) { release in
@@ -354,7 +354,7 @@ private struct RouteDiagnostics: View {
             do {
                 _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
             } catch {
-                self.error = "Не удалось открыть Терминал. " + error.localizedDescription
+                self.error = bi("Не удалось открыть Терминал. ", "Could not open Terminal. ") + error.localizedDescription
             }
         }
     }
@@ -364,7 +364,7 @@ private struct RouteDiagnostics: View {
         switch item {
         case .commands:
             guard let commands = m.report.diagnosticCommands(for: m.selected) else {
-                error = "Отметьте сайты с корректными доменами или IP."
+                error = bi("Отметьте сайты с корректными доменами или IP.", "Select valid domains or IPs.")
                 return
             }
             text = commands
@@ -376,7 +376,7 @@ private struct RouteDiagnostics: View {
         let board = NSPasteboard.general
         board.prepareForNewContents(with: .currentHostOnly)
         guard board.setString(text, forType: .string) else {
-            error = "Не удалось записать текст в буфер обмена."
+            error = bi("Не удалось записать текст в буфер обмена.", "Could not copy text.")
             return
         }
         copied = item
@@ -394,20 +394,20 @@ private struct RouteDiagnostics: View {
     private var buttons: some View {
         HStack(spacing: 16) {
             Button(action: openTerminal) {
-                Label("Открыть Терминал", systemImage: "terminal")
+                Label(bi("Открыть Терминал", "Open Terminal"), systemImage: "terminal")
             }
-            .help("Открыть Терминал без вставки и запуска команд")
+            .help(bi("Открыть Терминал без вставки и запуска команд", "Open Terminal without inserting or running commands"))
             Button { copy(.commands) } label: {
-                copyLabel(.commands, "Скопировать команды диагностики", "chevron.left.forwardslash.chevron.right", "Команды скопированы")
+                copyLabel(.commands, bi("Скопировать команды диагностики", "Copy diagnostic commands"), "chevron.left.forwardslash.chevron.right", bi("Команды скопированы", "Commands copied"))
             }
             .disabled(m.selected.isEmpty)
-            .help(m.selected.isEmpty ? "Отметьте сайты для диагностики" :
-                "Проверка VPN, DNS и маршрутов отмеченных сайтов. Вставьте в Терминал и проверьте перед нажатием Enter.")
+            .help(m.selected.isEmpty ? bi("Отметьте сайты для диагностики", "Select sites to diagnose") :
+                bi("Проверка VPN, DNS и маршрутов отмеченных сайтов. Вставьте в Терминал и проверьте перед нажатием Enter.", "Review the commands before running them in Terminal."))
             Button { copy(.report) } label: {
-                copyLabel(.report, "Скопировать отчёт", "doc.on.doc", "Отчёт скопирован")
+                copyLabel(.report, bi("Скопировать отчёт", "Copy report"), "doc.on.doc", bi("Отчёт скопирован", "Report copied"))
             }
             .disabled(m.checkedAt == nil || (m.report.summary.ready && m.report.selectedNames != m.selected))
-            .help("Сведения о сети, шлюзах, ошибках и отмеченных сайтах. Проверьте данные перед отправкой.")
+            .help(bi("Сведения о сети, шлюзах, ошибках и отмеченных сайтах. Проверьте данные перед отправкой.", "Review the report for personal information before sharing."))
         }
         .font(.callout).buttonStyle(.link).fixedSize()
     }
@@ -419,13 +419,13 @@ private struct RouteDiagnostics: View {
             HStack(spacing: 8) {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .font(.caption.weight(.semibold)).frame(width: 10)
-                Text("Сведения о маршрутах").font(.headline)
+                Text(bi("Сведения о маршрутах", "Route details")).font(.headline)
             }
         }
         .buttonStyle(.link).fixedSize()
         .accessibilityIdentifier("toggleRouteDetails")
-        .accessibilityValue(expanded ? "Раскрыто" : "Свёрнуто")
-        .help(expanded ? "Свернуть сведения о маршрутах" : "Показать IP и маршруты сайтов")
+        .accessibilityValue(expanded ? bi("Раскрыто", "Expanded") : bi("Свёрнуто", "Collapsed"))
+        .help(expanded ? bi("Свернуть сведения о маршрутах", "Hide route details") : bi("Показать IP и маршруты сайтов", "Show addresses and routes"))
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 title
@@ -448,11 +448,11 @@ private struct RouteDiagnostics: View {
                     VStack(alignment: .leading, spacing: 9) {
                         if !m.message.isEmpty { Text(m.message).foregroundStyle(.red) }
                         if m.report.lines.count <= 1 && m.message.isEmpty {
-                            Text(m.checking ? "Проверяем маршруты…" : "Нет сведений о маршрутах.")
+                            Text(m.checking ? bi("Проверяем маршруты…", "Checking routes…") : bi("Нет сведений о маршрутах.", "No route data."))
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                         ForEach(Array(m.report.lines.dropFirst().enumerated()), id: \.offset) { _, line in
-                            Text(line).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(displayText(line)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }.frame(height: 90)
@@ -470,10 +470,10 @@ private struct RouteDiagnostics: View {
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled { copied = nil }
         }
-        .alert("Диагностика", isPresented: Binding(
+        .alert(bi("Диагностика", "Diagnostics"), isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
         )) {
-            Button("ОК") { error = nil }
+            Button(bi("ОК", "OK")) { error = nil }
         } message: {
             Text(error ?? "")
         }
@@ -488,16 +488,16 @@ private struct RouteControl: View {
         let plan = m.review.restore
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text("Проверьте маршруты · \(count)").font(.headline)
+            Text(bi("Проверьте маршруты · \(count)", "Review routes · \(count)")).font(.headline)
             Text(plan == nil
                  ? (m.selected.isDisjoint(with: m.review.issues.keys)
-                    ? "Отметьте нужные сайты для восстановления." : "Смотрите причины рядом с сайтами.")
-                 : "Восстановление затронет только отмеченные сайты с проблемами.")
+                    ? bi("Отметьте нужные сайты для восстановления.", "Select sites to restore.") : bi("Смотрите причины рядом с сайтами.", "See the issues next to each site."))
+                 : bi("Восстановление затронет только отмеченные сайты с проблемами.", "Only selected sites with issues will be restored."))
                 .font(.callout).foregroundStyle(.secondary)
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if let plan {
-                Button("Восстановить (\(plan.sites.count))") { m.restoration = plan }
+                Button(bi("Восстановить (\(plan.sites.count))", "Restore (\(plan.sites.count))")) { m.restoration = plan }
                     .disabled(!m.canRestore).fixedSize()
                     .help(plan.description)
                     .accessibilityIdentifier("restoreRoutes")
@@ -505,13 +505,13 @@ private struct RouteControl: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-        .alert("Восстановить обход через Wi-Fi?", isPresented: Binding(
+        .alert(bi("Восстановить обход через Wi-Fi?", "Restore Wi-Fi bypass?"), isPresented: Binding(
             get: { m.restoration != nil }, set: { if !$0 { m.restoration = nil } }
         ), presenting: m.restoration) { saved in
-            Button("Восстановить") { m.update(.restore(saved)) }
-            Button("Отмена", role: .cancel) {}
+            Button(bi("Восстановить", "Restore")) { m.update(.restore(saved)) }
+            Button(bi("Отмена", "Cancel"), role: .cancel) {}
         } message: { saved in
-            Text(saved.description)
+            Text(displayText(saved.description))
         }
     }
 }
@@ -519,6 +519,10 @@ private struct RouteControl: View {
 struct Panel: View {
     @ObservedObject var m: Model
     @State var entry = ""
+    @AppStorage("ui.compact") private var compact = false
+    @AppStorage("ui.showNetwork") private var showNetwork = true
+    @AppStorage("ui.showTraffic") private var showTraffic = true
+    @AppStorage("ui.showCount") private var showExceptions = true
     @State private var query = ""
     @State private var siteCheck: SiteCheck?
     @Environment(\.accessibilityReduceTransparency) var reduced
@@ -533,21 +537,21 @@ struct Panel: View {
         entry = ""
         m.update()
     }
-    var network: String { m.report.lines.first ?? "Определяем сеть…" }
+    var network: String { m.report.lines.first ?? bi("Определяем сеть…", "Detecting network…") }
     var actions: some View {
         HStack(spacing: 12) {
             Button {
                 m.update(.off)
             } label: {
-                Label("Вернуть обычный маршрут", systemImage: "arrow.uturn.backward")
+                Label(bi("Вернуть обычный маршрут", "Restore normal route"), systemImage: "arrow.uturn.backward")
             }.disabled(!m.canDisable)
                 .help(m.disableHint)
             Button {
                 m.update(.enable)
             } label: {
-                Label("Применить через Wi-Fi", systemImage: "wifi")
+                Label(bi("Применить через Wi-Fi", "Apply via Wi-Fi"), systemImage: "wifi")
             }.buttonStyle(.borderedProminent).disabled(!m.canEnable)
-                .help(m.report.plan.summary + " · Изменения действуют для всех программ на этих IP.")
+                .help(m.report.plan.summary + bi(" · Изменения действуют для всех программ на этих IP.", " · Affects all apps using these IPs."))
         }.controlSize(.large)
     }
     @available(macOS 26.0, *)
@@ -557,16 +561,16 @@ struct Panel: View {
                 Button {
                     m.update(.off)
                 } label: {
-                    Label("Вернуть обычный маршрут", systemImage: "arrow.uturn.backward")
+                    Label(bi("Вернуть обычный маршрут", "Restore normal route"), systemImage: "arrow.uturn.backward")
                 }.buttonStyle(.glass).disabled(!m.canDisable)
                     .help(m.disableHint)
                 Button {
                     m.update(.enable)
                 } label: {
-                    Label("Применить через Wi-Fi", systemImage: "wifi")
+                    Label(bi("Применить через Wi-Fi", "Apply via Wi-Fi"), systemImage: "wifi")
                 }.buttonStyle(.glassProminent).tint(.blue)
                     .disabled(!m.canEnable)
-                    .help(m.report.plan.summary + " · Изменения действуют для всех программ на этих IP.")
+                    .help(m.report.plan.summary + bi(" · Изменения действуют для всех программ на этих IP.", " · Affects all apps using these IPs."))
             }
         }.controlSize(.large)
     }
@@ -583,12 +587,12 @@ struct Panel: View {
                             case let .site(n):
                                 row(n).draggable(n)
                                     .contextMenu {
-                                        Button("Проверить сайт") { siteCheck = SiteCheck(id: n) }
+                                        Button(bi("Проверить сайт", "Check site")) { siteCheck = SiteCheck(id: n) }
                                         ForEach(m.groups.order, id: \.self) { group in
-                                            Button("В группу «" + group + "»") { m.groups.membership[n] = group }
+                                            Button(bi("В группу «", "Move to «") + group + "»") { m.groups.membership[n] = group }
                                         }
                                         if m.groups.membership[n] != nil {
-                                            Button("Без группы") { m.groups.membership[n] = nil }
+                                            Button(bi("Без группы", "Ungrouped")) { m.groups.membership[n] = nil }
                                         }
                                     }
                             case let .group(name):
@@ -603,7 +607,7 @@ struct Panel: View {
             .scrollTargetBehavior(.viewAligned)
             .overlay {
                 if rows.isEmpty {
-                    Text(query.isEmpty ? "Добавьте первый сайт" : "Нет совпадений").foregroundStyle(.secondary)
+                    Text(query.isEmpty ? bi("Добавьте первый сайт", "Add your first site") : bi("Нет совпадений", "No matches")).foregroundStyle(.secondary)
                 }
             }
             .frame(height: SiteListSize.height(fitting: space.size.height))
@@ -618,7 +622,7 @@ struct Panel: View {
     }
 
     func row(_ n: String) -> some View {
-        let state = m.report.status[n] ?? "Проверка…"
+        let state = m.report.status[n] ?? bi("Проверка…", "Checking…")
         let issue = m.review.issues[n]
         let stale = m.report.staleSites.contains(n)
         let partial = m.report.partial.contains(n)
@@ -646,23 +650,23 @@ struct Panel: View {
                         ? Color.green
                         : partial ? Color.orange : state.hasPrefix("VPN") ? Color.blue : Color.secondary)
             VStack(alignment: .trailing, spacing: 2) {
-                Text(state).font(.callout.weight(.medium))
+                Text(displayText(state)).font(.callout.weight(.medium))
                     .foregroundStyle(stale ? Color.red : ok ? Color.green : Color.primary)
                 if let issue {
-                    Text(issue).font(.caption).foregroundStyle(.orange)
+                    Text(displayText(issue)).font(.caption).foregroundStyle(.orange)
                 } else if m.report.unavailableIPv6.contains(n) {
-                    Text("IPv6 недоступен в этой сети").font(.caption).foregroundStyle(.secondary)
+                    Text(bi("IPv6 недоступен в этой сети", "IPv6 unavailable on this network")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Button { siteCheck = SiteCheck(id: n) } label: {
                     Image(systemName: "waveform.path.ecg").foregroundStyle(.blue)
-                }.buttonStyle(.plain).help("Проверить сайт по HTTPS").accessibilityLabel("Проверить сайт " + n)
+                }.buttonStyle(.plain).help(bi("Проверить сайт по HTTPS", "Check site via HTTPS")).accessibilityLabel(bi("Проверить сайт ", "Check site ") + n)
                 Button {
                     m.removeSite(n)
             } label: {
                 Image(systemName: "trash").foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain).help("Удалить из списка").accessibilityLabel("Удалить " + n)
+            .buttonStyle(.plain).help(bi("Удалить из списка", "Remove from list")).accessibilityLabel(bi("Удалить ", "Remove ") + n)
         }.padding(.horizontal, 16)
     }
     func indicator(_ title: String, _ icon: String, _ value: String, _ color: Color) -> some View {
@@ -670,7 +674,7 @@ struct Panel: View {
             Label(title, systemImage: icon).font(.callout).foregroundStyle(.secondary)
             HStack(spacing: 7) {
                 Circle().fill(color).frame(width: 8, height: 8)
-                Text(value).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                Text(displayText(value)).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -679,39 +683,43 @@ struct Panel: View {
         let s = r.summary
         let count = r.exceptions.count
         let part = r.exceptions.intersection(r.partial).count
-        let totals = part > 0 ? "\(count) · частично \(part)" : "\(count) из \(m.names.count)"
+        let totals = part > 0 ? bi("\(count) · частично \(part)", "\(count) · partial \(part)") : bi("\(count) из \(m.names.count)", "\(count) of \(m.names.count)")
         return HStack(spacing: 14) {
             indicator("VPN", "lock.shield", s.vpn, s.vpn == "Подключён" ? .green : .orange)
             Divider()
             indicator("Wi-Fi", "wifi", s.wifi, s.wifi == "Подключён" ? .green : .orange)
+            if showTraffic {
             Divider()
             indicator(
-                "Трафик IPv4", "arrow.left.arrow.right", s.traffic,
+                bi("Трафик IPv4", "IPv4 traffic"), "arrow.left.arrow.right", s.traffic,
                 s.traffic == "Через VPN" ? .green : .orange
             )
-            .help("Маршруты macOS к 1.1.1.1 и 208.67.222.222. Доступность интернета не проверяется.")
+            .help(bi("Маршруты macOS к 1.1.1.1 и 208.67.222.222. Доступность интернета не проверяется.", "macOS routes to 1.1.1.1 and 208.67.222.222. This does not test internet access."))
+            }
+            if showExceptions {
             Divider()
             indicator(
-                "Исключения", "point.3.connected.trianglepath.dotted", s.ready ? totals : "Нет данных",
+                bi("Исключения", "Exceptions"), "point.3.connected.trianglepath.dotted", s.ready ? totals : bi("Нет данных", "No data"),
                 !r.staleSites.isEmpty ? .red : part > 0 ? .orange : count > 0 ? .green : .secondary
             )
-            .help("Сайты с отдельным маршрутом через Wi-Fi. Частичные включены в общее число.")
-        }.padding(13).frame(height: 68).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            .help(bi("Сайты с отдельным маршрутом через Wi-Fi. Частичные включены в общее число.", "Sites with a Wi-Fi route, including partial exceptions."))
+            }
+        }.padding(compact ? 8 : 13).frame(height: compact ? 55 : 68).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.10)))
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 12) {
             HStack(spacing: 14) {
                 Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(
-                    width: 58, height: 58)
+                    width: compact ? 36 : 58, height: compact ? 36 : 58)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Маршруты Wi-Fi").font(.largeTitle.bold())
-                    Text(network).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(bi("Маршруты Wi-Fi", "Wi-Fi Routes")).font(compact ? .headline : .largeTitle.bold())
+                    if showNetwork { Text(displayText(network)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 5) {
-                    Text("Под управлением · " + String(m.owned.count)).font(.headline)
-                    Text(m.busy ? "Обновление…" : "Проверено в " + m.stamp).foregroundStyle(.secondary)
+                    Text(bi("Под управлением · ", "Managed · ") + String(m.owned.count)).font(.headline)
+                    Text(m.busy ? bi("Обновление…", "Updating…") : bi("Проверено в ", "Checked at ") + m.stamp).foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
             }
@@ -719,13 +727,13 @@ struct Panel: View {
             if !m.review.issues.isEmpty { RouteControl(m: m) }
             if !m.report.repairs.isSubset(of: m.review.restore?.repairs ?? []) {
                 HStack {
-                    Label("Устаревший шлюз Wi-Fi", systemImage: "exclamationmark.triangle.fill")
+                    Label(bi("Устаревший шлюз Wi-Fi", "Outdated Wi-Fi gateway"), systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
                     Spacer()
-                    Button("Обновить маршруты") { m.repairPrompt = true }.disabled(m.checking)
-                        .alert("Обновить шлюз и взять маршруты под управление?", isPresented: $m.repairPrompt) {
-                            Button("Обновить") { m.update(.repair) }
-                            Button("Отмена", role: .cancel) {}
+                    Button(bi("Обновить маршруты", "Update routes")) { m.repairPrompt = true }.disabled(m.checking)
+                        .alert(bi("Обновить шлюз и взять маршруты под управление?", "Update the gateway and manage these routes?"), isPresented: $m.repairPrompt) {
+                            Button(bi("Обновить", "Update")) { m.update(.repair) }
+                            Button(bi("Отмена", "Cancel"), role: .cancel) {}
                         } message: {
                             Text(m.report.repairs.map { $0.description }.sorted().joined(separator: "\n"))
                         }
@@ -734,37 +742,37 @@ struct Panel: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
                     Image(systemName: "globe").foregroundStyle(.secondary)
-                    TextField("Ссылка, домен или IP", text: $entry).textFieldStyle(.plain).onSubmit { addSite() }
-                    Button("Добавить") { addSite() }.disabled(name.isEmpty || m.names.contains(name))
+                    TextField(bi("Ссылка, домен или IP", "URL, domain or IP"), text: $entry).textFieldStyle(.plain).onSubmit { addSite() }
+                    Button(bi("Добавить", "Add")) { addSite() }.disabled(name.isEmpty || m.names.contains(name))
                 }.padding(.horizontal, 12).padding(.vertical, 7).background(
                     Color(nsColor: .textBackgroundColor), in: Capsule()
                 ).overlay(Capsule().stroke(.primary.opacity(0.14)))
                 HStack(spacing: 12) {
-                    Label("Если сайт использует поддомены для входа или загрузки данных, добавьте их отдельно.", systemImage: "info.circle")
+                    Label(bi("Если сайт использует поддомены для входа или загрузки данных, добавьте их отдельно.", "Add separate subdomains for sign-in and data requests."), systemImage: "info.circle")
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    Button(m.allSitesSelected ? "Снять все" : "Выбрать все") { m.toggleAllSites() }
+                    Button(m.allSitesSelected ? bi("Снять все", "Deselect all") : bi("Выбрать все", "Select all")) { m.toggleAllSites() }
                         .disabled(!query.isEmpty)
                         .fixedSize()
                         .disabled(m.names.isEmpty || m.confirm || m.repairPrompt)
                         .accessibilityIdentifier("toggleAllSites")
-                        .help("Изменить все галочки в списке без изменения маршрутов")
+                        .help(bi("Изменить все галочки в списке без изменения маршрутов", "Change all checkboxes without changing routes"))
                 }.padding(.horizontal, 12)
                 if !entry.isEmpty {
                     Text(
                         name.isEmpty
-                            ? "Проверьте ссылку, домен или IP"
-                            : m.names.contains(name) ? name + " уже в списке" : "Будет добавлен " + name
+                            ? bi("Проверьте ссылку, домен или IP", "Check the URL, domain or IP")
+                            : m.names.contains(name) ? name + bi(" уже в списке", " is already listed") : bi("Будет добавлен ", "Will add ") + name
                     )
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 12)
                 }
             }
             if !query.isEmpty {
                 HStack {
-                    Text("Фильтр «" + query + "» · Действия затронут и скрытые отмеченные сайты.").lineLimit(1)
+                    Text(bi("Фильтр «", "Filter «") + query + bi("» · Действия затронут и скрытые отмеченные сайты.", "» · Actions include hidden checked sites.")).lineLimit(1)
                     Spacer()
-                    Button("Показать все") { query = "" }
+                    Button(bi("Показать все", "Show all")) { query = "" }
                 }
             }
             siteList
@@ -774,32 +782,32 @@ struct Panel: View {
                 Spacer()
             }
             if m.selected.isEmpty {
-                Text("Отметьте сайты, для которых хотите изменить маршрут.").font(.callout).foregroundStyle(.secondary)
+                Text(bi("Отметьте сайты, для которых хотите изменить маршрут.", "Select sites to change their routes.")).font(.callout).foregroundStyle(.secondary)
             } else if let warning = m.report.sharedWarning {
-                Label(warning, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+                Label(displayText(warning), systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
             } else if m.report.failed {
                 Label(
-                    "Ошибка DNS. Отключить можно только известные маршруты отмеченных сайтов.",
+                    bi("Ошибка DNS. Отключить можно только известные маршруты отмеченных сайтов.", "DNS error. Only known routes for checked sites can be removed."),
                     systemImage: "exclamationmark.triangle"
                 ).foregroundStyle(.orange)
             } else {
-                Text("Обе кнопки действуют только на отмеченные сайты (\(m.selected.count) из \(m.names.count)). Галочки сами по себе маршрут не меняют.")
+                Text(bi("Обе кнопки действуют только на отмеченные сайты (\(m.selected.count) из \(m.names.count)). Галочки сами по себе маршрут не меняют.", "Both buttons affect checked sites only (\(m.selected.count) of \(m.names.count)). Checking a box does not change routes."))
                     .font(.callout).foregroundStyle(.secondary)
             }
             RouteDiagnostics(m: m)
             if !m.report.candidates.isEmpty {
-                Button("Взять под управление временные маршруты (\(m.report.candidates.count))") {
+                Button(bi("Взять под управление временные маршруты (\(m.report.candidates.count))", "Manage temporary routes (\(m.report.candidates.count))")) {
                     m.confirm = true
                 }.disabled(m.checking)
-                    .alert("Разрешить последующее удаление этих маршрутов?", isPresented: $m.confirm) {
-                        Button("Взять под управление") { m.update(.adopt) }
-                        Button("Отмена", role: .cancel) {}
+                    .alert(bi("Разрешить последующее удаление этих маршрутов?", "Allow removing these routes later?"), isPresented: $m.confirm) {
+                        Button(bi("Взять под управление", "Take control")) { m.update(.adopt) }
+                        Button(bi("Отмена", "Cancel"), role: .cancel) {}
                     } message: {
                         Text(m.report.candidates.map { "\($0.ip) → \($0.gw)" }.joined(separator: "\n"))
                     }
             }
             HStack(alignment: .bottom, spacing: 16) {
-                Text("Сайтов под контролем · \(m.watch.sites.count)    Проверка при смене сети и \(m.frequency.title.lowercased())").font(
+                Text(bi("Сайтов под контролем · \(m.watch.sites.count)    Проверка при смене сети и \(m.frequency.title.lowercased())", "Monitored · \(m.watch.sites.count)    Check on network changes and every \(m.frequency.rawValue) seconds")).font(
                     .caption
                 ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -832,16 +840,16 @@ struct Panel: View {
                 }
                 ToolbarItem(placement: .automatic) {
                     SettingsLink {
-                        Label("Настройки", systemImage: "gearshape")
-                    }.help("Настройки и обратная связь")
+                        Label(bi("Настройки", "Settings"), systemImage: "gearshape")
+                    }.help(bi("Настройки и обратная связь", "Settings and feedback"))
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         m.message = ""
                         m.update()
                     } label: {
-                        Label("Проверить", systemImage: "arrow.clockwise")
-                    }.help("Проверить маршруты").disabled(m.updating)
+                        Label(bi("Проверить", "Check"), systemImage: "arrow.clockwise")
+                    }.help(bi("Проверить маршруты", "Check routes")).disabled(m.updating)
                 }
             }
             .disabled(m.busy || m.installPhase != nil)
@@ -902,23 +910,24 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = Model()
     @StateObject private var updates = UpdateChecker()
+    @AppStorage("ui.symbol") private var symbol = "orbit"
     @AppStorage("showCount") private var showCount = false
 
     var body: some Scene {
-        Window("WiFiRoute", id: "main") { Panel(m: model).background(WindowFit()).environmentObject(updates).environmentObject(model) }
+        Window("WiFiRoute", id: "main") { Panel(m: model).background(WindowFit()).environmentObject(updates).environmentObject(model).modifier(AppLook()) }
             .defaultSize(WindowFit.preferred)
             .windowResizability(.contentMinSize)
             .commands { GuideCommands(welcome: $model.welcome) }
-        Window("Справка WiFiRoute", id: GuideView.windowID) { GuideView() }
+        Window(bi("Справка WiFiRoute", "WiFiRoute Help"), id: GuideView.windowID) { GuideView().modifier(AppLook()) }
             .defaultSize(width: 860, height: 610)
             .windowResizability(.contentMinSize)
-        Settings { RouteSettings(m: model).environmentObject(updates).environmentObject(model) }
+        Settings { RouteSettings(m: model).environmentObject(updates).environmentObject(model).modifier(AppLook()) }
         MenuBarExtra {
-            RouteMenu(m: model).environmentObject(updates).environmentObject(model)
+            RouteMenu(m: model).environmentObject(updates).environmentObject(model).modifier(AppLook())
         } label: {
             Image(nsImage: OrbitMark.icon(count: showCount ? model.report.exceptions.count : nil,
-                                          attention: model.attention))
-                .accessibilityLabel(model.attention ? "WiFiRoute · проверьте маршруты" : "WiFiRoute")
+                                          attention: model.attention, symbol: symbol))
+                .accessibilityLabel(model.attention ? bi("WiFiRoute · проверьте маршруты", "WiFiRoute · review routes") : "WiFiRoute")
         }.menuBarExtraStyle(.window)
     }
 }

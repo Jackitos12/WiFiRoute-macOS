@@ -8,28 +8,28 @@ struct GroupTools: View {
 
     var body: some View {
         Button { show.toggle() } label: {
-            Label("Поиск и группы", systemImage: query.isEmpty ? "folder.badge.plus" : "line.3.horizontal.decrease.circle.fill")
-        }.help("Поиск и группы сайтов")
+            Label(bi("Поиск и группы", "Search and groups"), systemImage: query.isEmpty ? "folder.badge.plus" : "line.3.horizontal.decrease.circle.fill")
+        }.help(bi("Поиск и группы сайтов", "Search and group sites"))
         .popover(isPresented: $show) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Поиск и группы").font(.headline)
+                Text(bi("Поиск и группы", "Search and groups")).font(.headline)
                 HStack {
-                    TextField("Найти сайт или группу", text: $query)
-                    Button("Сбросить") { query = "" }.disabled(query.isEmpty)
+                    TextField(bi("Найти сайт или группу", "Find site or group"), text: $query)
+                    Button(bi("Сбросить", "Clear")) { query = "" }.disabled(query.isEmpty)
                 }
-                Text("Поиск не снимает галочки. Кнопки действуют и на скрытые отмеченные адреса.")
+                Text(bi("Поиск не снимает галочки. Кнопки действуют и на скрытые отмеченные адреса.", "Search keeps selections. Actions include hidden checked sites."))
                     .font(.callout).foregroundStyle(.secondary)
                 Divider()
                 HStack {
-                    TextField("Новая группа", text: $title)
-                    Button("Создать") {
+                    TextField(bi("Новая группа", "New group"), text: $title)
+                    Button(bi("Создать", "Create")) {
                         guard m.groups.canCreate(title) else { return }
                         m.groups.order.append(title)
                         title = ""
                         query = ""
                     }.disabled(!m.groups.canCreate(title))
                 }
-                Text("Перетащите сайт на название группы или нажмите на него правой кнопкой. При удалении группы адреса сохранятся.")
+                Text(bi("Перетащите сайт на название группы или нажмите на него правой кнопкой. При удалении группы адреса сохранятся.", "Drop a site on a group or right-click it. Removing a group keeps all its sites."))
                     .font(.callout).foregroundStyle(.secondary)
                 if !m.groups.order.isEmpty {
                     ScrollView {
@@ -38,7 +38,7 @@ struct GroupTools: View {
                                 HStack {
                                     Text(name).lineLimit(1)
                                     Spacer()
-                                    Button("Перенести отмеченные") {
+                                    Button(bi("Перенести отмеченные", "Move checked sites")) {
                                         var changed = m.groups
                                         for site in m.names where m.selected.contains(site) {
                                             changed.membership[site] = name
@@ -47,7 +47,7 @@ struct GroupTools: View {
                                     }.disabled(m.selected.isEmpty)
                                     Button { m.groups.remove(name) } label: {
                                         Image(systemName: "folder.badge.minus")
-                                    }.help("Расформировать группу")
+                                    }.help(bi("Расформировать группу", "Remove group"))
                                 }
                             }
                         }
@@ -74,14 +74,14 @@ struct GroupLine: View {
             } label: {
                 Image(systemName: m.groups.folded.contains(name) && !searching ? "chevron.right" : "chevron.down")
                     .frame(width: 16)
-            }.buttonStyle(.plain).disabled(searching).help("Свернуть или раскрыть группу")
+            }.buttonStyle(.plain).disabled(searching).help(bi("Свернуть или раскрыть группу", "Collapse or expand group"))
             Toggle(isOn: Binding(get: { marked > 0 && marked == sites.count }, set: { _ in
                 m.selected = m.groups.toggled(name, names: m.names, selected: m.selected)
                 m.update()
-            })) { Text(name.isEmpty ? "Без группы" : name).font(.headline).lineLimit(1) }
+            })) { Text(name.isEmpty ? bi("Без группы", "Ungrouped") : name).font(.headline).lineLimit(1) }
             .disabled(sites.isEmpty || searching || m.prompting)
             Spacer()
-            Text("Отмечено \(marked) · Wi-Fi \(active) из \(sites.count)").foregroundStyle(.secondary)
+            Text(bi("Отмечено \(marked) · Wi-Fi \(active) из \(sites.count)", "Selected \(marked) · Wi-Fi \(active) of \(sites.count)")).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 14).frame(maxHeight: .infinity)
         .background(Color.accentColor.opacity(targeted ? 0.26 : 0.08))

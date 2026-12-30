@@ -1,0 +1,85 @@
+import Foundation
+
+enum InterfaceLanguage {
+    static var english: Bool { UserDefaults.standard.string(forKey: "ui.language") == "en" }
+    static let pairs = [
+        "Нет данных о сети":"No network data", "Нет данных":"No data", "Сайты не выбраны":"No sites selected",
+        "Обход выключен":"Bypass off", "Обход включён":"Bypass on", "Частичный обход":"Partial bypass",
+        "Внешние маршруты":"External routes", "Проверьте маршруты":"Check routes",
+        "Подключён":"Connected", "Не подключён":"Disconnected", "Не подтверждён":"Unconfirmed",
+        "Нет шлюза":"No gateway", "Через VPN":"Via VPN", "Через туннель":"Via tunnel",
+        "Смешанный":"Mixed", "Безопасность":"Security", "Через ":"Via ",
+        "Wi-Fi — обход работает":"Wi-Fi — bypass active", "Wi-Fi · без исключения":"Wi-Fi · no exception",
+        "Устаревший шлюз":"Outdated gateway", "Ошибка DNS":"DNS error", "Не подтверждено":"Unconfirmed",
+        "Другой маршрут":"Other route", "нет шлюза":"no gateway", "нет шлюза Wi-Fi":"no Wi-Fi gateway",
+        "Не удалось проверить DNS":"DNS check failed", "Общий IP · проверьте выбор":"Shared IP · check selection",
+        "Нет шлюза Wi-Fi":"No Wi-Fi gateway", "IPv6 недоступен":"IPv6 unavailable",
+        "Нет шлюза для части адресов":"Missing gateway for some addresses",
+        "Изменился шлюз Wi-Fi":"Wi-Fi gateway changed", "Проверьте конфликт маршрутов":"Route conflict",
+        "После перезагрузки нет маршрута":"Route missing after restart",
+        "Изменился IP сайта":"Site IP changed", "Изменились IP-адреса сайта":"Site IPs changed",
+        "Маршрут не подтверждён":"Route not confirmed", "Каждые 10 секунд":"Every 10 seconds",
+        "Каждые 30 секунд":"Every 30 seconds","Раз в минуту":"Every minute",
+        "Сообщить об ошибке":"Report an issue", "Предложить улучшение":"Request a feature",
+        "Проверяем GitHub…":"Checking GitHub…","Проверок пока не было.":"Not checked yet.",
+        "Установлена последняя версия":"Up to date","Новых версий нет":"No updates available",
+        "Доступна версия ":"Available version ", "Сервер ответил":"Server responded",
+        "Перенаправление":"Redirect", "Доступ ограничен":"Access restricted",
+        "Страница не найдена":"Page not found", "Ошибка сервера":"Server error", "Запрос отклонён":"Request rejected",
+        "Получен ответ":"Response received", "DNS не нашёл адрес сайта":"DNS lookup failed",
+        "Истекло время ожидания ответа":"Request timed out", "Нет подключения к интернету":"Offline",
+        "Не удалось подтвердить защищённое соединение HTTPS":"HTTPS verification failed",
+        "Не удалось подключиться к порту 443":"Could not connect to port 443",
+        "Обход":"Bypass", "Шлюз":"Gateway", "Сеть":"Network", "Ошибка":"Error",
+        "исключение для ":"exception for ", " из ":" of ", "под управлением":"managed",
+        "внешний маршрут":"external route", "уже используется":"already in use",
+        "маршрут не определён":"route unknown", "через ":"via ", "можно применить":"ready to apply",
+        "Добавить · ":"Add · ", "Снять · ":"Remove · ", "Изменения затронут все подключения к этим IP.":"These changes affect all traffic to these IPs.",
+        "Общий IP пропущен. Отметьте все сайты с этим IP. Подробности в сведениях о маршрутах.":"Shared IP skipped. Select all sites sharing it and check route details."
+    ]
+    static let keys = pairs.keys.sorted { $0.count > $1.count }
+}
+func bi(_ ru: String, _ en: String) -> String { InterfaceLanguage.english ? en : ru }
+
+func displayText(_ text: String) -> String {
+    guard InterfaceLanguage.english else { return text }
+    if let match = InterfaceLanguage.pairs[text] { return match }
+    guard text.range(of: "[А-Яа-яЁё]", options: .regularExpression) != nil else { return text }
+    return InterfaceLanguage.keys.reduce(text) { value, key in
+        value.replacingOccurrences(of: key, with: InterfaceLanguage.pairs[key] ?? key)
+    }
+}
+
+extension GuideTopic {
+    var heading: String { InterfaceLanguage.english ? english.0 : rawValue }
+    var intro: String { InterfaceLanguage.english ? english.1 : lead }
+    var instructions: [GuideTip] { InterfaceLanguage.english ? english.2 : tips }
+    var english: (String, String, [GuideTip]) {
+        switch self {
+        case .start: return ("Quick start","Keep the VPN connected while using Wi-Fi for selected sites.",[
+            .init("Connect","Connect to Wi-Fi and your VPN. Check the indicators at the top."),
+            .init("Choose sites","Add a domain or URL. Check the sites you want, click Apply via Wi-Fi and approve the system prompt."),
+            .init("Shared IPs","A route affects all applications using the same IP. Check the addresses before applying.")])
+        case .addresses: return ("Add sites","Enter a URL, domain or IP.",[
+            .init("Subdomains","Paths are ignored. Sign-in and API hosts may use separate IPs. Add them individually."),
+            .init("Related domains","Use the pulse icon and Check DNS. Review suggestions before adding them. Links may be unrelated and scripts may load more domains after sign-in.")])
+        case .selection: return ("Selection","Try the example without changing your network.",[
+            .init("Checkboxes","Both buttons affect all checked sites, including hidden ones. Unchecking does not turn off an active bypass."),
+            .init("Groups","Use the toolbar folder to search and create groups. Drag a site onto a group. Right-click to move it back."),
+            .init("Backups","Settings can export or restore lists. The JSON contains site names. Keep it private.")])
+        case .indicators: return ("Indicators","Check the actual routes separately from site availability.",[
+            .init("Wi-Fi and VPN","The dashboard shows routing by interface. A green bypass check confirms a host route. It does not guarantee the site will respond."),
+            .init("IPv6","Expand Route details to check both IP families. An unavailable IPv6 network may still support IPv4.")])
+        case .monitoring: return ("Monitoring","Review changes after sleep or switching networks.",[
+            .init("Restore","Select affected sites and inspect the proposed changes. Shared routes may require selecting all affected sites."),
+            .init("Settings","Configure login, notifications and local log retention. Turning off the log clears previous entries.")])
+        case .problems: return ("Troubleshooting","Check DNS, HTTPS and IP routing.",[
+            .init("HTTPS","The pulse icon checks the home page without signing in. A 403 response means the server denied access."),
+            .init("Diagnostics","Expand Route details to see IPs. Review commands before pasting into Terminal. Remove personal data before sharing any report.")])
+        case .updates: return ("Updates","Click the version number at the bottom.",[
+            .init("Check now","Choose Update to download a signed package from GitHub. WiFiRoute verifies the update, replaces the app and restarts.")])
+        case .contact: return ("Feedback","Contact the developer from Settings.",[
+            .init("Privacy","A draft email opens with the version. Do not send private addresses or log entries without reviewing them.")])
+        }
+    }
+}

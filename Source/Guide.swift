@@ -63,6 +63,7 @@ enum GuideTopic: String, CaseIterable, Identifiable {
         switch self {
         case .start:
             return [
+                .init("Оформление и язык", "В настройках доступны русский и английский, светлая, тёмная и системная темы, компактный вид и выбор значка. Журнал выпусков остаётся на русском."),
                 .init("Подключитесь к Wi-Fi и включите свой VPN",
                       "Откройте клиент VPN и подключитесь к серверу. В WiFiRoute проверьте индикаторы «Wi-Fi», «VPN» и «Трафик IPv4»."),
                 .init("Добавьте сайт",
@@ -166,7 +167,7 @@ enum GuideTopic: String, CaseIterable, Identifiable {
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return allCases }
         return allCases.filter { topic in
-            let text = ([topic.rawValue, topic.lead] + topic.tips.flatMap { [$0.title, $0.text] })
+            let text = ([topic.heading, topic.intro] + topic.instructions.flatMap { [$0.title, $0.text] })
                 .joined(separator: " ").replacingOccurrences(of: "‑", with: "-")
             return words.allSatisfy { text.localizedCaseInsensitiveContains($0.replacingOccurrences(of: "‑", with: "-")) }
         }

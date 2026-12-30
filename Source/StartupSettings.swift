@@ -16,9 +16,9 @@ import SwiftUI
         let content = UNMutableNotificationContent()
         content.title = "WiFiRoute"
         var reasons = [String]()
-        if changes.contains(where: { $0.kind == .bypass }) { reasons.append("Проверьте обход") }
-        if changes.contains(where: { $0.kind == .address }) { reasons.append("Изменился IP сайта") }
-        if changes.contains(where: { $0.kind == .gateway }) { reasons.append("Изменился шлюз Wi-Fi") }
+        if changes.contains(where: { $0.kind == .bypass }) { reasons.append(bi("Проверьте обход", "Check bypass")) }
+        if changes.contains(where: { $0.kind == .address }) { reasons.append(bi("Изменился IP сайта", "Site IP changed")) }
+        if changes.contains(where: { $0.kind == .gateway }) { reasons.append(bi("Изменился шлюз Wi-Fi", "Wi-Fi gateway changed")) }
         content.body = reasons.joined(separator: " · ")
         let request = UNNotificationRequest(identifier: "WiFiRoute.change", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
@@ -39,8 +39,8 @@ struct StartupSettings: View {
     @AppStorage("notify.error") private var error = ""
 
     var body: some View {
-        Section("Запуск") {
-            Toggle("Запускать при входе в macOS", isOn: Binding(get: {
+        Section(bi("Запуск", "Startup")) {
+            Toggle(bi("Запускать при входе в macOS", "Launch at login"), isOn: Binding(get: {
                 status == .enabled || status == .requiresApproval
             }, set: { on in
                 do {
@@ -51,18 +51,18 @@ struct StartupSettings: View {
                 status = SMAppService.mainApp.status
             }))
             if status == .requiresApproval {
-                Button("Разрешить в настройках macOS") { SMAppService.openSystemSettingsLoginItems() }
+                Button(bi("Разрешить в настройках macOS", "Allow in System Settings")) { SMAppService.openSystemSettingsLoginItems() }
             }
             if !loginError.isEmpty { Text(loginError).foregroundStyle(.orange) }
-            Toggle("При запуске оставить только строку меню", isOn: $hidden)
-            Text("Чтобы открыть окно, выберите «Открыть WiFiRoute» в строке меню.")
+            Toggle(bi("При запуске оставить только строку меню", "Start in menu bar only"), isOn: $hidden)
+            Text(bi("Чтобы открыть окно, выберите «Открыть WiFiRoute» в строке меню.", "Choose Open WiFiRoute in the menu bar to show the window."))
                 .font(.callout).foregroundStyle(.secondary)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             status = SMAppService.mainApp.status
         }
-        Section("Уведомления") {
-            Toggle("Показывать уведомления macOS", isOn: Binding(get: { enabled }, set: { on in
+        Section(bi("Уведомления", "Notifications")) {
+            Toggle(bi("Показывать уведомления macOS", "Enable macOS notifications"), isOn: Binding(get: { enabled }, set: { on in
                 error = ""
                 guard on else { enabled = false; return }
                 requesting = true
@@ -70,15 +70,15 @@ struct StartupSettings: View {
                     defer { requesting = false }
                     do {
                         enabled = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
-                        if !enabled { error = "Разрешите уведомления WiFiRoute в настройках macOS." }
+                        if !enabled { error = bi("Разрешите уведомления WiFiRoute в настройках macOS.", "Allow WiFiRoute notifications in System Settings.") }
                     } catch { self.error = error.localizedDescription }
                 }
             })).disabled(requesting)
             if enabled {
-                Toggle("Нарушение обхода", isOn: $loss)
-                Toggle("Смена IP сайта", isOn: $ip)
-                Toggle("Смена шлюза Wi-Fi", isOn: $gateway)
-                Text("Без доменов и IP на экране блокировки. Не чаще раза в минуту для каждого типа.")
+                Toggle(bi("Нарушение обхода", "Bypass issues"), isOn: $loss)
+                Toggle(bi("Смена IP сайта", "Site IP changes"), isOn: $ip)
+                Toggle(bi("Смена шлюза Wi-Fi", "Wi-Fi gateway changes"), isOn: $gateway)
+                Text(bi("Без доменов и IP на экране блокировки. Не чаще раза в минуту для каждого типа.", "No site names or IPs shown. Once per minute per category."))
                     .font(.callout).foregroundStyle(.secondary)
             }
             if !error.isEmpty { Text(error).foregroundStyle(.orange) }

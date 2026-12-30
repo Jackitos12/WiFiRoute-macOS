@@ -2,7 +2,8 @@ import SwiftUI
 
 // Monochrome Wi-Fi arcs and the curved arrow from the Orbit icon.
 @MainActor enum OrbitMark {
-    static func icon(count: Int?, attention: Bool) -> NSImage {
+    static func icon(count: Int?, attention: Bool, symbol: String) -> NSImage {
+        let image = symbol == "orbit" ? Self.image : (NSImage(systemSymbolName: symbol, accessibilityDescription: "WiFiRoute") ?? Self.image)
         guard attention || count != nil else { return image }
         let label = NSAttributedString(
             string: (count.map(String.init) ?? "") + (attention ? "!" : ""),
@@ -13,7 +14,7 @@ import SwiftUI
         let size = NSSize(width: 26 + ceil(label.size().width), height: 18)
         let mark = image
         let result = NSImage(size: size, flipped: false) { _ in
-            mark.draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
+            mark.draw(in: NSRect(x: 0, y: 0, width: 23, height: 18))
             label.draw(at: NSPoint(x: 26, y: floor((18 - label.size().height) / 2)))
             return true
         }
@@ -69,11 +70,11 @@ struct UpdateOffer: View {
                 guard !updates.checking, updates.available == version else { return }
                 model.installUpdate(version)
             } label: {
-                Label("Обновиться до " + version.text, systemImage: "arrow.up.circle.fill")
+                Label(bi("Обновиться до ", "Update to ") + version.text, systemImage: "arrow.up.circle.fill")
             }
             .disabled(updates.checking || model.updating || model.prompting)
             .buttonStyle(.link).font(.callout.weight(.semibold)).fixedSize()
-            .help("Скачать обновление, проверить подпись, заменить WiFiRoute и перезапустить приложение")
+            .help(bi("Скачать обновление, проверить подпись, заменить WiFiRoute и перезапустить приложение", "Download and verify before restarting WiFiRoute"))
         }
     }
 }
@@ -88,17 +89,17 @@ struct UpdateControls: View {
                     UpdateOffer()
                 }
                 if updates.available == nil || updates.checking || updates.error != nil {
-                    Text(updates.status)
+                    Text(displayText(updates.status))
                         .foregroundStyle(updates.error == nil ? Color.primary : Color.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let date = updates.checkedAt {
-                    Text("Проверено " + date.formatted(date: .abbreviated, time: .shortened))
+                    Text(bi("Проверено ", "Checked ") + date.formatted(date: .abbreviated, time: .shortened))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
-            Button("Проверить сейчас") { updates.check() }
+            Button(bi("Проверить сейчас", "Check now")) { updates.check() }
                 .buttonStyle(.bordered).disabled(updates.checking || model.installPhase != nil).fixedSize()
         }
     }
@@ -134,12 +135,12 @@ struct RouteMenu: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(.primary.opacity(0.08), in: Capsule())
-                                .accessibilityLabel("Установленная версия " + version)
+                                .accessibilityLabel(bi("Установленная версия ", "Installed version ") + version)
                         }
                     }
                     HStack(spacing: 6) {
                         Circle().fill(tint).frame(width: 8, height: 8)
-                        Text(m.busy ? "Обновление…" : status.title).font(.callout)
+                        Text(m.busy ? bi("Обновление…", "Updating…") : displayText(status.title)).font(.callout)
                     }
                 }
                 Spacer()
@@ -150,32 +151,32 @@ struct RouteMenu: View {
                         m.message = ""
                         m.update()
                     } label: {
-                        Label("Проверить маршруты", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                    }.buttonStyle(.borderless).help("Проверить маршруты")
+                        Label(bi("Проверить маршруты", "Check routes"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                    }.buttonStyle(.borderless).help(bi("Проверить маршруты", "Check routes"))
                 }
             }
             Divider()
             HStack {
                 Text("VPN")
                 Spacer()
-                Text(m.report.summary.vpn).foregroundStyle(.secondary)
+                Text(displayText(m.report.summary.vpn)).foregroundStyle(.secondary)
             }
             HStack {
-                Text("Выбранные через Wi-Fi")
+                Text(bi("Выбранные через Wi-Fi", "Selected via Wi-Fi"))
                 Spacer()
-                Text("\(status.activeCount) из \(status.selectedCount)").foregroundStyle(.secondary)
+                Text(bi("\(status.activeCount) из \(status.selectedCount)", "\(status.activeCount) of \(status.selectedCount)")).foregroundStyle(.secondary)
             }
             if !m.review.issues.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Сайтов с проблемами · \(m.review.issues.count)", systemImage: "exclamationmark.triangle.fill")
+                    Label(bi("Сайтов с проблемами · \(m.review.issues.count)", "Sites with issues · \(m.review.issues.count)"), systemImage: "exclamationmark.triangle.fill")
                         .font(.callout.weight(.semibold)).foregroundStyle(.orange)
                     Text(m.review.issues.keys.sorted().joined(separator: ", "))
                         .font(.caption).lineLimit(2).truncationMode(.middle)
                     if m.review.issues.count == 1, let reason = m.review.issues.values.first {
-                        Text(reason).font(.caption).foregroundStyle(.secondary)
+                        Text(displayText(reason)).font(.caption).foregroundStyle(.secondary)
                     }
                     if let plan = m.review.restore {
-                        Text("В главном окне можно восстановить обход (\(plan.sites.count)).")
+                        Text(bi("В главном окне можно восстановить обход (\(plan.sites.count)).", "Open the main window to restore routes (\(plan.sites.count))."))
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -183,33 +184,33 @@ struct RouteMenu: View {
             if !m.message.isEmpty {
                 Text(m.message).lineLimit(3).foregroundStyle(.red).font(.caption)
             } else if let warning = m.report.sharedWarning {
-                Text(warning).font(.caption).foregroundStyle(.orange)
+                Text(displayText(warning)).font(.caption).foregroundStyle(.orange)
             } else if status.state == .review && m.review.issues.isEmpty {
-                Text("Откройте WiFiRoute, чтобы проверить адреса и шлюз.").font(.caption)
+                Text(bi("Откройте WiFiRoute, чтобы проверить адреса и шлюз.", "Open WiFiRoute to review addresses and gateways.")).font(.caption)
             } else if status.state == .empty {
-                Text("Добавьте или отметьте сайты в главном окне.").font(.caption)
+                Text(bi("Добавьте или отметьте сайты в главном окне.", "Add or select sites in the main window.")).font(.caption)
             } else if status.state == .external || m.report.external {
-                Text("Внешние маршруты останутся включёнными.").font(.caption)
+                Text(bi("Внешние маршруты останутся включёнными.", "External routes will remain active.")).font(.caption)
             }
             if status.selectedCount > 0 {
-                Text("Обе команды действуют только на отмеченные сайты.").font(.caption).foregroundStyle(.secondary)
+                Text(bi("Обе команды действуют только на отмеченные сайты.", "Both actions apply only to checked sites.")).font(.caption).foregroundStyle(.secondary)
             }
             VStack(spacing: 8) {
                 Button {
                     m.update(.enable)
                 } label: {
-                    Label("Включить обход", systemImage: "wifi").frame(maxWidth: .infinity)
+                    Label(bi("Включить обход", "Enable bypass"), systemImage: "wifi").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).disabled(!m.canEnable)
                 Button {
                     m.update(.off)
                 } label: {
-                    Label("Выключить обход", systemImage: "arrow.uturn.backward").frame(maxWidth: .infinity)
+                    Label(bi("Выключить обход", "Disable bypass"), systemImage: "arrow.uturn.backward").frame(maxWidth: .infinity)
                 }.buttonStyle(.bordered).disabled(!m.canDisable)
             }.controlSize(.large)
             UpdateOffer()
             Divider()
             HStack {
-                Button("Открыть WiFiRoute") {
+                Button(bi("Открыть WiFiRoute", "Open WiFiRoute")) {
                     dismiss()
                     NSApp.activate()
                     NSApp.setActivationPolicy(.regular)
@@ -226,10 +227,10 @@ struct RouteMenu: View {
                     NSApp.activate()
                     openSettings()
                 } label: {
-                    Label("Настройки", systemImage: "gearshape").labelStyle(.iconOnly)
-                }.help("Настройки и обратная связь")
-                Button("Выйти") { NSApp.terminate(nil) }
-                    .help("Завершить WiFiRoute без снятия маршрутов").disabled(m.busy || m.installPhase != nil)
+                    Label(bi("Настройки", "Settings"), systemImage: "gearshape").labelStyle(.iconOnly)
+                }.help(bi("Настройки и обратная связь", "Settings and feedback"))
+                Button(bi("Выйти", "Quit")) { NSApp.terminate(nil) }
+                    .help(bi("Завершить WiFiRoute без снятия маршрутов", "Quit without removing routes")).disabled(m.busy || m.installPhase != nil)
             }.buttonStyle(.link)
         }
         .padding(16).frame(width: 310)
@@ -244,55 +245,56 @@ struct RouteSettings: View {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     var body: some View {
         Form {
+            AppearanceOptions()
             StartupSettings()
             EventSettings(m: m)
             BackupSettings(m: m)
-            Section("Проверка маршрутов") {
-                Picker("Проверять", selection: $m.frequency) {
+            Section(bi("Проверка маршрутов", "Route checks")) {
+                Picker(bi("Проверять", "Check"), selection: $m.frequency) {
                     ForEach(CheckFrequency.allCases, id: \.self) { interval in
-                        Text(interval.title).tag(interval)
+                        Text(displayText(interval.title)).tag(interval)
                     }
                 }
-                Text("После запуска, смены сети и выхода из сна WiFiRoute проверяет обход. Знак «!» в строке меню означает, что нужно проверить маршруты. Изменения требуют вашего подтверждения.")
+                Text(bi("После запуска, смены сети и выхода из сна WiFiRoute проверяет обход. Знак «!» в строке меню означает, что нужно проверить маршруты. Изменения требуют вашего подтверждения.", "WiFiRoute checks routes on launch, wake and network changes. A ! in the menu bar means a route needs attention."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Section("Строка меню") {
-                Toggle("Число активных исключений рядом со значком", isOn: $showCount)
+            Section(bi("Строка меню", "Menu bar")) {
+                Toggle(bi("Число активных исключений рядом со значком", "Show active exception count"), isOn: $showCount)
                     .toggleStyle(.switch)
             }
-            Section("Обновления WiFiRoute · " + version) {
-                Toggle("Проверять обновления на GitHub раз в сутки", isOn: $updates.automatic)
+            Section(bi("Обновления WiFiRoute · ", "WiFiRoute updates · ") + version) {
+                Toggle(bi("Проверять обновления на GitHub раз в сутки", "Check GitHub daily"), isOn: $updates.automatic)
                     .toggleStyle(.switch)
                 UpdateControls()
-                Text("Кнопка «Обновиться» скачает проверенный выпуск и перезапустит WiFiRoute. Список сайтов и маршруты не передаются.")
+                Text(bi("Кнопка «Обновиться» скачает проверенный выпуск и перезапустит WiFiRoute. Список сайтов и маршруты не передаются.", "Update downloads a verified release and restarts WiFiRoute. Sites and routes stay on this Mac."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Section("Обратная связь") {
-                LabeledContent("Электронная почта") {
+            Section(bi("Обратная связь", "Feedback")) {
+                LabeledContent(bi("Электронная почта", "Email")) {
                     Text(Feedback.address).textSelection(.enabled)
                     Button {
                         let board = NSPasteboard.general
                         board.clearContents()
                         board.setString(Feedback.address, forType: .string)
                     } label: {
-                        Label("Скопировать адрес", systemImage: "doc.on.doc").labelStyle(.iconOnly)
-                    }.buttonStyle(.borderless).help("Скопировать адрес")
+                        Label(bi("Скопировать адрес", "Copy address"), systemImage: "doc.on.doc").labelStyle(.iconOnly)
+                    }.buttonStyle(.borderless).help(bi("Скопировать адрес", "Copy address"))
                 }
                 ForEach(Feedback.allCases, id: \.self) { option in
                     if let url = option.draft(version: version) {
                         Link(destination: url) {
-                            Label(option.rawValue, systemImage: option == .issue ? "ladybug" : "lightbulb")
+                            Label(displayText(option.rawValue), systemImage: option == .issue ? "ladybug" : "lightbulb")
                         }
                     }
                 }
                 Text(
-                    "Откроется черновик письма с версией WiFiRoute в теме. Сайты и IP-адреса не прикладываются."
+                    bi("Откроется черновик письма с версией WiFiRoute в теме. Сайты и IP-адреса не прикладываются.", "Opens a draft with the current version. Sites and IPs are not included.")
                 )
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .formStyle(.grouped)
         .frame(width: 510, height: 660)
-        .navigationTitle("Настройки WiFiRoute")
+        .navigationTitle(bi("Настройки WiFiRoute", "WiFiRoute Settings"))
     }
 }
