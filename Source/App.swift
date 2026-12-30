@@ -5,7 +5,7 @@ import SwiftUI
 let prefs = UserDefaults.standard
 let bootKey =
     "routes-" + ((try? run("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"])) ?? UUID().uuidString)
-enum Action { case check, enable, off, adopt, repair }
+enum Action: Equatable { case check, enable, off, adopt, repair, restore(Restoration) }
 @MainActor final class Model: ObservableObject {
     @Published var names = prefs.stringArray(forKey: "names") ?? []
     @Published var selected = Set(prefs.stringArray(forKey: "selected") ?? [])
@@ -15,6 +15,30 @@ enum Action { case check, enable, off, adopt, repair }
     var updating: Bool { busy || checking || installPhase != nil }
     @Published var confirm = false
     @Published var repairPrompt = false
+    @Published var restoration: Restoration?
+    @Published private(set) var review = RouteReview()
+    @Published private(set) var watch = RouteWatch()
+    private let watchKey = "routeWatch.v1"
+    var prompting: Bool { confirm || repairPrompt || restoration != nil }
+    var canRestore: Bool {
+        !updating && !prompting && review.restore?.selection == selected
+    }
+
+    private func saveWatch(_ next: RouteWatch) {
+        guard watch != next || prefs.data(forKey: watchKey) == nil else { return }
+        watch = next
+        if let data = try? JSONEncoder().encode(next) { prefs.set(data, forKey: watchKey) }
+    }
+
+    func removeSite(_ name: String) {
+        guard !busy, !prompting else { return }
+        var next = watch
+        next.forget([name])
+        saveWatch(next)
+        names.removeAll { $0 == name }
+        selected.remove(name)
+        update()
+    }
     private var observers = Set<AnyCancellable>()
     private var periodic: AnyCancellable?
     @Published var frequency = CheckFrequency(rawValue: prefs.integer(forKey: "checkFrequency")) ?? .ten {
@@ -23,22 +47,31 @@ enum Action { case check, enable, off, adopt, repair }
             scheduleCheck()
         }
     }
+    var attention: Bool { !review.issues.isEmpty || !lastCheckError.isEmpty }
     var bypass: BypassStatus { BypassStatus(report: report, selected: selected) }
     var allSitesSelected: Bool { !names.isEmpty && names.allSatisfy(selected.contains) }
 
     func toggleAllSites() {
-        guard !names.isEmpty, !busy, !confirm, !repairPrompt else { return }
+        guard !names.isEmpty, !busy, !prompting else { return }
         selected = allSitesSelected ? [] : Set(names)
         if checking { prefs.set(names.filter(selected.contains), forKey: "selected") }
         update()
     }
 
-    var canEnable: Bool { !updating && !confirm && !repairPrompt && bypass.canEnable }
-    var canDisable: Bool { !updating && !confirm && !repairPrompt && bypass.canDisable }
+    var canEnable: Bool { !updating && !prompting && bypass.canEnable }
+    var canDisable: Bool {
+        !updating && !prompting && (bypass.canDisable ||
+            (report.selectedNames == selected && !watch.missing(in: report).isEmpty))
+    }
+    var disableHint: String {
+        let count = watch.missing(in: report).count
+        return "Снять маршрутов: \(report.offPlan.removals.count)" +
+            (count == 0 ? "" : " · Отключить напоминания о пропавших маршрутах (\(count))")
+    }
 
     @Published private(set) var installPhase: String?
     func installUpdate(_ version: ReleaseVersion) {
-        guard !updating, !confirm, !repairPrompt else { return }
+        guard !updating, !prompting else { return }
         installPhase = "Проверка выпуска…"
         Task { @MainActor in
             do {
@@ -57,10 +90,8 @@ enum Action { case check, enable, off, adopt, repair }
         }
     }
 
-    private var lastCheckError = ""
+    @Published private var lastCheckError = ""
     @Published var message = ""
-    @Published var changed = false
-    private var previousKey = ""
     @Published var checkedAt: Date?
     var stamp: String { checkedAt?.formatted(date: .omitted, time: .standard) ?? "—" }
     var owned =
@@ -70,6 +101,8 @@ enum Action { case check, enable, off, adopt, repair }
     private let monitor = NWPathMonitor()
     private var pending = false
     init() {
+        saveWatch(RouteWatch(saved: prefs.data(forKey: watchKey), names: Set(names),
+                             owned: owned, known: routeSites, boot: bootKey))
         monitor.pathUpdateHandler = { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
@@ -86,13 +119,13 @@ enum Action { case check, enable, off, adopt, repair }
         periodic?.cancel()
         periodic = Timer.publish(every: TimeInterval(frequency.rawValue), on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in
-                guard let self, !self.confirm, !self.repairPrompt, !self.updating else { return }
+                guard let self, !self.prompting, !self.updating else { return }
                 self.update()
             }
     }
     deinit { monitor.cancel() }
     func refresh() {
-        if updating { pending = true } else { update() }
+        if updating || prompting { pending = true } else { update() }
     }
     func update(_ action: Action = .check) {
         guard !updating else {
@@ -108,6 +141,7 @@ enum Action { case check, enable, off, adopt, repair }
             prefs.set(names.filter(selected.contains), forKey: "selected")
         }
         let preview = report
+        let baseline = watch
         let savedSites = routeSites
         let others = names.filter { !selected.contains($0) }
         let list = names.filter(selected.contains)
@@ -117,42 +151,74 @@ enum Action { case check, enable, off, adopt, repair }
         DispatchQueue.global(qos: .userInitiated).async {
             var current = old
             var info = Report()
+            var nextWatch = baseline
+            var touched = Set<String>()
             var associations = savedSites
             var errorText = ""
             do {
                 info = try inspect(list, current, others: others, known: savedSites)
                 current = info.existing
                 associations = info.bindings(for: current)
+                if case let .restore(plan) = action {
+                    try plan.validate(RouteReview(watch: baseline, report: info, boot: bootKey).restore)
+                    touched = plan.sites
+                    try apply(plan.changes.steps, &current, repairs: plan.repairs)
+                }
                 if action == .repair {
                     guard !fixes.isEmpty, fixes == info.repairs else {
                         throw Failure("Маршруты изменились. Проверьте их ещё раз.")
                     }
-                    for fix in fixes {
-                        try fix.perform()
-                        current.remove(fix.old)
-                        current.insert(fix.new)
-                    }
+                    touched = Set(fixes.flatMap { info.namesByIP[$0.old.ip] ?? [] })
+                    try apply([], &current, repairs: fixes)
                 }
                 if action == .adopt {
-                    current.formUnion(info.candidates.intersection(shown))
+                    let adopt = info.candidates.intersection(shown)
+                    touched = Set(adopt.flatMap { info.namesByIP[$0.ip] ?? [] })
+                    current.formUnion(adopt)
                 }
                 if action == .enable || action == .off {
-                    let changes = try info.checkedPlan(enabling: action == .enable, preview: preview)
-                    try apply(changes.steps, &current)
+                    if action == .off, !info.canRevert, !preview.canRevert,
+                       info.selectedNames == preview.selectedNames,
+                       !baseline.missing(in: info).isEmpty,
+                       baseline.missing(in: info) == baseline.missing(in: preview) {
+                        // Already gone. Only clear reminders, without elevation.
+                        nextWatch.forget(baseline.missing(in: info))
+                    } else {
+                        let changes = try info.checkedPlan(enabling: action == .enable, preview: preview)
+                        touched = Set(changes.additions.flatMap { info.namesByIP[$0.ip] ?? [] })
+                        try apply(changes.steps, &current)
+                    }
                 }
             } catch { errorText = error.localizedDescription }
             if action != .check {
                 do {
-                    if info.summary.ready { associations = info.bindings(for: current) }
+                    if info.summary.ready {
+                        associations = info.bindings(for: current)
+                        nextWatch.remember(touched.intersection(list), owned: current.subtracting(old),
+                                           bindings: associations, boot: bootKey)
+                    }
                     info = try inspect(list, current.union(old), others: others, known: associations)
                     if current != info.existing {
                         errorText += " Таблица маршрутов отличается от ожидаемой. Проверьте состояние."
                     }
                     current = info.existing
-                } catch { errorText += " " + error.localizedDescription }
+                } catch {
+                    info = Report()
+                    errorText += " " + error.localizedDescription
+                }
             }
-            if info.summary.ready { associations = info.bindings(for: current) }
-            DispatchQueue.main.async { [current, info, errorText, associations] in
+            if info.summary.ready {
+                associations = info.bindings(for: current)
+                if errorText.isEmpty {
+                    if action == .off {
+                        nextWatch.forget(nextWatch.missing(in: info))
+                    } else if action != .check {
+                        nextWatch.remember(touched.intersection(list), owned: current, bindings: associations, boot: bootKey)
+                    }
+                }
+            }
+            DispatchQueue.main.async { [current, info, errorText, associations, nextWatch] in
+                if action != .check { self.saveWatch(nextWatch) }
                 if self.routeSites != associations, let data = try? JSONEncoder().encode(associations) {
                     self.routeSites = associations
                     prefs.set(data, forKey: bootKey + "-sites")
@@ -168,13 +234,7 @@ enum Action { case check, enable, off, adopt, repair }
                     self.update()
                     return
                 }
-                if !info.gatewayKey.isEmpty && !info.gatewayKey.hasSuffix("|") {
-                    if !self.previousKey.isEmpty && self.previousKey != info.gatewayKey {
-                        self.changed = true
-                    }
-                    self.previousKey = info.gatewayKey
-                    if !info.canApply && !info.failed && info.repairs.isEmpty { self.changed = false }
-                }
+                self.review = RouteReview(watch: self.watch, report: info, boot: bootKey)
                 self.report = info
                 if action != .check || !errorText.isEmpty || self.message == self.lastCheckError {
                     self.message = errorText
@@ -332,6 +392,42 @@ private struct RouteDiagnostics: View {
     }
 }
 
+private struct RouteControl: View {
+    @ObservedObject var m: Model
+
+    var body: some View {
+        let count = m.review.issues.count
+        let plan = m.review.restore
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text("Проверьте маршруты · \(count)").font(.headline)
+            Text(plan == nil
+                 ? (m.selected.isDisjoint(with: m.review.issues.keys)
+                    ? "Отметьте нужные сайты для восстановления." : "Смотрите причины рядом с сайтами.")
+                 : "Восстановление затронет только отмеченные сайты с проблемами.")
+                .font(.callout).foregroundStyle(.secondary)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let plan {
+                Button("Восстановить (\(plan.sites.count))") { m.restoration = plan }
+                    .disabled(!m.canRestore).fixedSize()
+                    .help(plan.description)
+                    .accessibilityIdentifier("restoreRoutes")
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+        .alert("Восстановить обход через Wi-Fi?", isPresented: Binding(
+            get: { m.restoration != nil }, set: { if !$0 { m.restoration = nil } }
+        ), presenting: m.restoration) { saved in
+            Button("Восстановить") { m.update(.restore(saved)) }
+            Button("Отмена", role: .cancel) {}
+        } message: { saved in
+            Text(saved.description)
+        }
+    }
+}
+
 struct Panel: View {
     @ObservedObject var m: Model
     @State var entry = ""
@@ -353,7 +449,7 @@ struct Panel: View {
             } label: {
                 Label("Вернуть обычный маршрут", systemImage: "arrow.uturn.backward")
             }.disabled(!m.canDisable)
-                .help("Снять маршрутов: " + String(m.report.offPlan.removals.count))
+                .help(m.disableHint)
             Button {
                 m.update(.enable)
             } label: {
@@ -371,7 +467,7 @@ struct Panel: View {
                 } label: {
                     Label("Вернуть обычный маршрут", systemImage: "arrow.uturn.backward")
                 }.buttonStyle(.glass).disabled(!m.canDisable)
-                    .help("Снять маршрутов: " + String(m.report.offPlan.removals.count))
+                    .help(m.disableHint)
                 Button {
                     m.update(.enable)
                 } label: {
@@ -389,9 +485,10 @@ struct Panel: View {
 
     func row(_ n: String) -> some View {
         let state = m.report.status[n] ?? "Проверка…"
+        let issue = m.review.issues[n]
         let stale = m.report.staleSites.contains(n)
         let partial = m.report.partial.contains(n)
-        let ok = m.report.exceptions.contains(n) && !partial
+        let ok = m.report.exceptions.contains(n) && !partial && issue == nil
         return HStack(spacing: 12) {
             Toggle(
                 n,
@@ -404,27 +501,27 @@ struct Panel: View {
             ).toggleStyle(.checkbox).font(.body.weight(.semibold)).lineLimit(1)
             Spacer()
             Image(
-                systemName: stale
+                systemName: stale || issue != nil
                     ? "exclamationmark.triangle.fill"
                     : ok ? "checkmark.circle.fill" : partial ? "circle.lefthalf.filled" : "circle"
             )
             .foregroundStyle(
                 stale
                     ? Color.red
-                    : ok
+                    : issue != nil ? Color.orange : ok
                         ? Color.green
                         : partial ? Color.orange : state.hasPrefix("VPN") ? Color.blue : Color.secondary)
             VStack(alignment: .trailing, spacing: 2) {
                 Text(state).font(.callout.weight(.medium))
                     .foregroundStyle(stale ? Color.red : ok ? Color.green : Color.primary)
-                if m.report.unavailableIPv6.contains(n) {
+                if let issue {
+                    Text(issue).font(.caption).foregroundStyle(.orange)
+                } else if m.report.unavailableIPv6.contains(n) {
                     Text("IPv6 недоступен в этой сети").font(.caption).foregroundStyle(.secondary)
                 }
             }
             Button {
-                m.names.removeAll { $0 == n }
-                m.selected.remove(n)
-                m.update()
+                m.removeSite(n)
             } label: {
                 Image(systemName: "trash").foregroundStyle(.secondary)
             }
@@ -482,7 +579,8 @@ struct Panel: View {
                 }
             }
             dashboard
-            if !m.report.repairs.isEmpty {
+            if !m.review.issues.isEmpty { RouteControl(m: m) }
+            if !m.report.repairs.isSubset(of: m.review.restore?.repairs ?? []) {
                 HStack {
                     Label("Устаревший шлюз Wi-Fi", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
@@ -495,11 +593,6 @@ struct Panel: View {
                             Text(m.report.repairs.map { $0.description }.sorted().joined(separator: "\n"))
                         }
                 }
-            } else if m.changed && m.report.canApply {
-                Label(
-                    "Сеть изменилась. Нажмите «Применить через Wi-Fi», чтобы обновить маршруты.",
-                    systemImage: "wifi"
-                ).foregroundStyle(.orange)
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
@@ -583,7 +676,7 @@ struct Panel: View {
                     }
             }
             HStack(alignment: .bottom, spacing: 16) {
-                Text("Проверка при смене сети и \(m.frequency.title.lowercased()). Управление доступно в строке меню.").font(
+                Text("Сайтов под контролем · \(m.watch.sites.count)    Проверка при смене сети и \(m.frequency.title.lowercased())").font(
                     .caption
                 ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -679,8 +772,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         MenuBarExtra {
             RouteMenu(m: model).environmentObject(updates).environmentObject(model)
         } label: {
-            Image(nsImage: OrbitMark.icon(count: showCount ? model.report.exceptions.count : nil))
-                .accessibilityLabel("WiFiRoute")
+            Image(nsImage: OrbitMark.icon(count: showCount ? model.report.exceptions.count : nil,
+                                          attention: model.attention))
+                .accessibilityLabel(model.attention ? "WiFiRoute · проверьте маршруты" : "WiFiRoute")
         }.menuBarExtraStyle(.window)
     }
 }

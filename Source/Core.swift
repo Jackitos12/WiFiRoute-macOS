@@ -196,18 +196,21 @@ struct NetworkSummary {
 struct Repair: Hashable {
     let old: Route, new: Route
     var description: String { "\(old.ip) · \(old.gw) → \(new.gw)" }
-    func perform() throws {
+    func command(index: Int) throws -> String {
         guard old.safe, new.safe, old.ip == new.ip, old.dev == new.dev, old != new, let f = family(old.ip)
         else { throw Failure("Неверные параметры маршрута") }
-        let shell = """
-            /usr/sbin/netstat -rnW -f \(f) | /usr/bin/awk -v a=\(old.ip) -v o=\(old.gw) -v g=\(new.gw) -v d=\(new.dev) '$1==a && $2==o && $4==d && $3~/G/ && $3~/H/ && $3~/S/ && $3!~/[IW]/ {old=1} $1=="default" && $2==g && $4==d && $3~/U/ && $3~/G/ {gw=1} END {exit !(old && gw)}' || exit 1
-            /sbin/route -n change -\(f) -host \(new.ip) \(new.gw)
+        return """
+            if /usr/sbin/netstat -rnW -f \(f) | /usr/bin/awk -v a=\(old.ip) -v o=\(old.gw) -v g=\(new.gw) -v d=\(new.dev) '$1==a && $2==o && $4==d && $3~/G/ && $3~/H/ && $3~/S/ && $3~/U/ && $3!~/[IWRB]/ {old=1} $1=="default" && $2==g && $4==d && $3~/U/ && $3~/G/ {gw=1} END {exit !(old && gw)}' && /sbin/route -n change -\(f) -host \(new.ip) \(new.gw) 2>&1; then
+              echo FIX\(index)
+            else
+              echo STOPFIX\(index)
+              exit 0
+            fi
+
             """
-        _ = try run(
-            "/usr/bin/osascript", ["-"],
-            input: "do shell script \""
-                + shell.replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(
-                    of: "\n", with: "\\n") + "\" with administrator privileges")
+    }
+    func verify() throws {
+        guard let f = family(new.ip) else { throw Failure("Неверный IP") }
         let lookup = Lookup(try run("/sbin/route", ["-n", "get", "-" + f, new.ip]))
         guard lookup.direct(new.dev), lookup.fields["gateway"] == new.gw else {
             throw Failure("Новый шлюз не подтверждён")
@@ -243,7 +246,7 @@ struct Report {
     private(set) var selectedNames = Set<String>()
     private(set) var selectedRoutes = Set<Route>()
     private(set) var sharedIPs = Set<String>()
-    private var associations = [String: Set<String>]()
+    private(set) var associations = [String: Set<String>]()
     private var retained = Set<Route>()
     var plan: RoutePlan { RoutePlan(current: selectedRoutes, target: wanted.union(retained)) }
     var offPlan: RoutePlan { RoutePlan(current: selectedRoutes, target: []) }
@@ -319,7 +322,11 @@ struct Report {
 
     var staleSites = Set<String>()
     var repairs = Set<Repair>()
-    var gatewayKey = ""
+    var gateways = [String: Route]()
+    var confirmedIPs = Set<String>()
+    var unavailableIPs = Set<String>()
+    var dnsFailures = Set<String>()
+    var directDefaults = Set<Route>()
 
     var summary = NetworkSummary()
     var exceptions = Set<String>()
@@ -400,13 +407,23 @@ func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
         throw Failure("Не удалось прочитать таблицы маршрутов")
     }
     let t = Table(raw, dev)
+    return evaluate(names, owned, others: others, known: known, table: t, dev: dev,
+                    summary: .read(dev, !t.defaults.isEmpty), resolver: resolve) { f, ip in
+        Lookup((try? run("/sbin/route", ["-n", "get", "-" + f, ip])) ?? "")
+    }
+}
+
+// Keep the same decision logic for live inspections and synthetic network transitions.
+func evaluate(_ names: [String], _ owned: Set<Route>, others: [String], known: [String: Set<String>],
+              table t: Table, dev: String, summary: NetworkSummary, resolver: (String) throws -> [String],
+              lookup: (String, String) -> Lookup) -> Report {
     var a = Report()
-    a.gatewayKey = dev + "|" + t.defaults.values.map { $0.gw }.sorted().joined(separator: "|")
+    a.gateways = t.defaults
     a.existing = owned.intersection(t.hosts)
     a.lines = [
         "Wi-Fi · \(dev)    IPv4 · \(t.defaults["inet"]?.gw ?? "нет шлюза")    IPv6 · \(t.defaults["inet6"]?.gw ?? "нет шлюза")"
     ]
-    a.summary = .read(dev, !t.defaults.isEmpty)
+    a.summary = summary
     var cache = [String: Lookup]()
     for name in names + others {
         let selected = names.contains(name)
@@ -415,7 +432,7 @@ func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
             if selected { a.siteLines[name] = Array(a.lines.dropFirst(start)) }
         }
         do {
-            let ips = try resolve(name)
+            let ips = try resolver(name)
             for ip in ips { a.namesByIP[ip, default: []].insert(name) }
             var active = 0
             var unavailable = 0
@@ -425,7 +442,7 @@ func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
             for ip in ips {
                 guard let f = family(ip) else { throw Failure("Некорректный IP") }
                 if cache[ip] == nil {
-                    cache[ip] = Lookup((try? run("/sbin/route", ["-n", "get", "-" + f, ip])) ?? "")
+                    cache[ip] = lookup(f, ip)
                 }
                 guard let path = cache[ip] else { throw Failure("Маршрут не определён") }
                 let iface = path.fields["interface"]
@@ -437,6 +454,7 @@ func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
                 if f == "inet6", iface == nil, g == nil, managed == nil, a.summary.noIPv6 {
                     unavailable += 1
                     a.unavailableIPv6.insert(name)
+                    a.unavailableIPs.insert(ip)
                 }
                 let prior = t.hosts.first { $0.ip == ip && $0.dev == dev && $0.gw != r.gw }
                 if let old = prior ?? managed, old != r {
@@ -459,7 +477,14 @@ func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
                 var state = iface.map { "через " + $0 } ?? "маршрут не определён"
                 if direct && !stale && g != nil {
                     active += 1
-                    if managed != nil || t.hosts.contains(r) { explicit = true }
+                    if managed != nil || t.hosts.contains(r) {
+                        explicit = true
+                        a.confirmedIPs.insert(ip)
+                    } else if selected, r.safe, !t.blocked.contains(ip), path.fields["gateway"] == r.gw,
+                              path.fields["flags"]?.contains("HOST") == false {
+                        // Wi-Fi may be the default before the VPN reconnects after a reboot.
+                        a.directDefaults.insert(r)
+                    }
                     if managed != nil {
                         state = "Wi-Fi · под управлением"
                         if selected { a.wanted.insert(r) }
@@ -493,7 +518,11 @@ func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
             }
             if explicit { a.exceptions.insert(name) }
             if active > 0 { a.wifiSites.insert(name) }
-            if active > 0 && active + unavailable == ips.count {
+            let confirmed = ips.filter(a.confirmedIPs.contains).count
+            if explicit && confirmed < active && active + unavailable == ips.count {
+                a.partial.insert(name)
+                a.status[name] = "Wi-Fi · исключение для \(confirmed) из \(active) IP"
+            } else if active > 0 && active + unavailable == ips.count {
                 a.status[name] = explicit ? "Wi-Fi — обход работает" : "Wi-Fi · без исключения"
             } else if active > 0 {
                 a.partial.insert(name)
@@ -504,6 +533,7 @@ func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
                 a.status[name] = unknown > 0 ? "Не подтверждено" : "Другой маршрут"
             }
         } catch {
+            a.dnsFailures.insert(name)
             if selected { a.failed = true }
             a.status[name] = "Ошибка DNS"
             a.lines.append("\(name) · DNS · \(error.localizedDescription)")
@@ -512,8 +542,9 @@ func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
     a.scope(to: Set(names), known: known)
     return a
 }
-func script(_ steps: [(Route, Bool)]) throws -> String {
+func script(_ steps: [(Route, Bool)], repairs: [Repair] = []) throws -> String {
     var s = "export LC_ALL=C\n"
+    for (i, fix) in repairs.enumerated() { s += try fix.command(index: i) }
     for (i, step) in steps.enumerated() {
         let (r, add) = step
         guard r.safe, let f = family(r.ip) else { throw Failure("Некорректный маршрут") }
@@ -533,15 +564,28 @@ func script(_ steps: [(Route, Bool)]) throws -> String {
     }
     return s
 }
-func apply(_ steps: [(Route, Bool)], _ owned: inout Set<Route>) throws {
-    if steps.isEmpty { return }
-    let shell = try script(steps)
+func apply(_ steps: [(Route, Bool)], _ owned: inout Set<Route>, repairs: Set<Repair> = []) throws {
+    if steps.isEmpty && repairs.isEmpty { return }
+    let fixes = repairs.sorted { $0.old.ip < $1.old.ip }
+    let shell = try script(steps, repairs: fixes)
     let code =
         "do shell script \""
         + shell.replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: "\\n")
         + "\" with administrator privileges"
     let result = try run("/usr/bin/osascript", ["-"], input: code)
+    try recordChanges(result, fixes: fixes, steps: steps, owned: &owned)
+    for fix in fixes { try fix.verify() }
+}
+
+func recordChanges(_ result: String, fixes: [Repair], steps: [(Route, Bool)], owned: inout Set<Route>) throws {
     let marks = result.split(whereSeparator: { $0.isNewline })
+    for (i, fix) in fixes.enumerated() {
+        guard marks.contains(Substring("FIX\(i)")) else {
+            throw Failure("Не удалось обновить шлюз для \(fix.old.ip). Проверьте сеть. " + result)
+        }
+        owned.remove(fix.old)
+        owned.insert(fix.new)
+    }
     for (i, item) in steps.enumerated() {
         guard marks.contains(Substring("OK\(i)")) else {
             throw Failure("Остановлено на \(item.0.ip). Проверьте сеть. " + result)

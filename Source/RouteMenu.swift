@@ -2,10 +2,10 @@ import SwiftUI
 
 // Monochrome Wi-Fi arcs and the curved arrow from the Orbit icon.
 @MainActor enum OrbitMark {
-    static func icon(count: Int?) -> NSImage {
-        guard let count else { return image }
+    static func icon(count: Int?, attention: Bool) -> NSImage {
+        guard attention || count != nil else { return image }
         let label = NSAttributedString(
-            string: String(count),
+            string: (count.map(String.init) ?? "") + (attention ? "!" : ""),
             attributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
                 .foregroundColor: NSColor.black,
@@ -18,7 +18,7 @@ import SwiftUI
             return true
         }
         result.isTemplate = true
-        result.accessibilityDescription = "WiFiRoute · " + String(count)
+        result.accessibilityDescription = "WiFiRoute · " + label.string
         return result
     }
 
@@ -71,7 +71,7 @@ struct UpdateOffer: View {
             } label: {
                 Label("Обновиться до " + version.text, systemImage: "arrow.up.circle.fill")
             }
-            .disabled(updates.checking || model.updating || model.confirm || model.repairPrompt)
+            .disabled(updates.checking || model.updating || model.prompting)
             .buttonStyle(.link).font(.callout.weight(.semibold)).fixedSize()
             .help("Скачать обновление, проверить подпись, заменить WiFiRoute и перезапустить приложение")
         }
@@ -165,11 +165,26 @@ struct RouteMenu: View {
                 Spacer()
                 Text("\(status.activeCount) из \(status.selectedCount)").foregroundStyle(.secondary)
             }
+            if !m.review.issues.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Сайтов с проблемами · \(m.review.issues.count)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                    Text(m.review.issues.keys.sorted().joined(separator: ", "))
+                        .font(.caption).lineLimit(2).truncationMode(.middle)
+                    if m.review.issues.count == 1, let reason = m.review.issues.values.first {
+                        Text(reason).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let plan = m.review.restore {
+                        Text("В главном окне можно восстановить обход (\(plan.sites.count)).")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             if !m.message.isEmpty {
                 Text(m.message).lineLimit(3).foregroundStyle(.red).font(.caption)
             } else if let warning = m.report.sharedWarning {
                 Text(warning).font(.caption).foregroundStyle(.orange)
-            } else if status.state == .review {
+            } else if status.state == .review && m.review.issues.isEmpty {
                 Text("Откройте WiFiRoute, чтобы проверить адреса и шлюз.").font(.caption)
             } else if status.state == .empty {
                 Text("Добавьте или отметьте сайты в главном окне.").font(.caption)
@@ -229,7 +244,7 @@ struct RouteSettings: View {
                         Text(interval.title).tag(interval)
                     }
                 }
-                Text("При смене сети и после выхода Mac из сна проверка запускается сразу.")
+                Text("После запуска, смены сети и выхода из сна WiFiRoute проверяет обход. Знак «!» в строке меню означает, что нужно проверить маршруты. Изменения требуют вашего подтверждения.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section("Строка меню") {

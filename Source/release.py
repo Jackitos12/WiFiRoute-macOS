@@ -1,7 +1,7 @@
 from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
-import hashlib,json,plistlib,sys
+import hashlib,json,os,plistlib,re,sys
 info=Path("Info.plist")
 history=Path("History.json")
 data=plistlib.loads(info.read_bytes())
@@ -15,7 +15,9 @@ if rows[0].get("hash")!=h.hexdigest():
     note=sys.argv[2].strip()
     if not note: sys.exit("Укажите описание изменения вторым аргументом build.sh")
     major,minor,patch=map(int,rows[0]["version"].split("."))
-    version=f"{major}.{minor}.{patch+1}"
+    version=os.environ.get("WIFIROUTE_VERSION", f"{major}.{minor}.{patch+1}")
+    if not re.fullmatch(r"(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*)){2}", version) or tuple(map(int,version.split("."))) <= (major,minor,patch):
+        sys.exit("Задайте новую версию в формате X.Y.Z")
     rows.insert(0,dict(version=version,build=rows[0]["build"]+1,date=datetime.now(ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y %H:%M"),note=note,hash=h.hexdigest()))
 data["CFBundleShortVersionString"]=rows[0]["version"]
 data["CFBundleVersion"]=str(rows[0]["build"])
