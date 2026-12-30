@@ -70,6 +70,7 @@ private extension Action {
         didSet { if let data = try? JSONEncoder().encode(groups) { prefs.set(data, forKey: "groups.v1") } }
     }
     @Published var welcome = WelcomePolicy.shouldPresent(in: prefs)
+    let health = HealthMonitor(defaults: prefs, log: .shared, defaultMinutes: 0)
     @Published var report = Report()
     @Published var busy = false
     @Published var checking = false
@@ -99,6 +100,7 @@ private extension Action {
         var next = watch
         next.forget([name])
         recovery.forget([name])
+        health.setService(nil, for: name)
         saveWatch(next)
         groups.membership[name] = nil
         names.removeAll { $0 == name }
@@ -217,6 +219,7 @@ private extension Action {
             if action == .check { pending = true }
             return
         }
+        if action != .check { health.cancel() }
         busy = action != .check
         checking = action == .check
         if prefs.stringArray(forKey: "names") != names { prefs.set(names, forKey: "names") }
@@ -373,6 +376,9 @@ private extension Action {
                     self.recovery.paused.subtract(list)
                     if self.recovery.paused.isEmpty { self.recovery.pauseUntil = nil }
                 }
+                var monitored = self.watch
+                monitored.includeManaged(info, names: Set(self.names), boot: bootKey)
+                if monitored != self.watch { self.saveWatch(monitored) }
                 var visible = self.watch
                 if (self.recovery.pauseUntil ?? .distantPast) > Date() { visible.forget(self.recovery.paused) }
                 self.review = RouteReview(watch: visible, report: info, boot: bootKey)
@@ -403,6 +409,10 @@ private extension Action {
                 }
                 self.lastCheckError = action == .check ? errorText : ""
                 self.checkedAt = Date()
+                if !self.pending {
+                    let paused: Set<String> = (self.recovery.pauseUntil ?? .distantPast) > Date() ? self.recovery.paused : []
+                    self.health.update(names: self.names, report: info, paused: paused)
+                }
                 if action == .check && errorText.isEmpty && !self.pending { self.tryRecovery() }
                 if self.pending {
                     self.pending = false
@@ -706,6 +716,7 @@ struct Panel: View {
                                 row(n).draggable(n)
                                     .contextMenu {
                                         Button(bi("Проверить сайт", "Check site")) { siteCheck = SiteCheck(id: n) }
+                                        SiteHealthMenu(monitor: m.health, name: n) { m.refresh() }
                                         ForEach(m.groups.order, id: \.self) { group in
                                             Button(bi("В группу «", "Move to «") + group + "»") { m.groups.membership[n] = group }
                                         }
@@ -756,6 +767,7 @@ struct Panel: View {
                     })
             ).toggleStyle(.checkbox).font(.body.weight(.semibold)).lineLimit(1)
             Spacer()
+            SiteHealthBadge(monitor: m.health, name: n)
             Image(
                 systemName: stale || issue != nil
                     ? "exclamationmark.triangle.fill"

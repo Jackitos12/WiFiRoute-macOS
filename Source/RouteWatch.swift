@@ -30,6 +30,24 @@ struct RouteWatch: Codable, Equatable {
         }
     }
 
+    // Seed only missing baselines from a fresh DNS match with actually managed
+    // routes. Do not use historical associations, adopt external routes, or
+    // update existing baselines while a change is awaiting review.
+    mutating func includeManaged(_ report: Report, names: Set<String>, boot: String) {
+        guard report.summary.ready else { return }
+        let candidates = names.subtracting(sites.keys).intersection(report.exceptions)
+            .subtracting(report.partial).subtracting(report.dnsFailures).subtracting(report.staleSites)
+        guard !candidates.isEmpty else { return }
+        let verified = report.existing.filter { report.confirmedIPs.contains($0.ip) && $0.safe }
+        let ownedIPs = Set(verified.map(\.ip))
+        for name in candidates {
+            let live = Set(report.namesByIP.compactMap { $0.value.contains(name) ? $0.key : nil })
+                .subtracting(report.unavailableIPs)
+            guard !live.isEmpty, live.isSubset(of: ownedIPs) else { continue }
+            sites[name] = Baseline(boot: boot, routes: verified.filter { live.contains($0.ip) })
+        }
+    }
+
     mutating func forget(_ names: Set<String>) {
         for name in names { sites[name] = nil }
     }

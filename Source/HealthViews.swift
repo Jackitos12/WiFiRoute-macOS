@@ -1,0 +1,82 @@
+import SwiftUI
+
+struct SiteHealthBadge: View {
+    @ObservedObject var monitor: HealthMonitor
+    let name: String
+
+    var body: some View {
+        if let sample = monitor.samples[name] {
+            let result = sample.result
+            let color: Color = result.code == nil ? .secondary : result.code == .http ? .orange : .red
+            HStack(spacing: 3) {
+                if result.code == .certificate { Image(systemName: "exclamationmark.triangle.fill") }
+                Text(verbatim: result.title)
+            }
+            .font(.caption.weight(.medium)).foregroundStyle(color).lineLimit(1)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(color.opacity(0.09), in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
+            .help("№\(sample.target.number) · " + sample.detail)
+            .accessibilityLabel(sample.detail)
+        }
+    }
+}
+
+struct SiteHealthMenu: View {
+    @ObservedObject var monitor: HealthMonitor
+    let name: String
+    let refresh: () -> Void
+
+    var body: some View {
+        Menu(bi("Автопроверка сайта", "Automatic site check")) {
+            if let sample = monitor.samples[name] {
+                Text("№\(sample.target.number) · " + sample.detail)
+            }
+            ForEach(HealthService.allCases, id: \.self) { service in
+                Button {
+                    monitor.setService(service, for: name)
+                    refresh()
+                } label: {
+                    if (monitor.options[name] ?? .suggested(name)) == service {
+                        Label(service.label, systemImage: "checkmark")
+                    } else { Text(service.label) }
+                }
+            }
+        }
+    }
+}
+
+struct SiteHealthSettings: View {
+    @ObservedObject var monitor: HealthMonitor
+    let refresh: () -> Void
+
+    var body: some View {
+        Section(bi("Доступность и сертификаты", "Availability and certificates")) {
+            Picker(bi("Автопроверка", "Auto check"), selection: Binding(
+                get: { monitor.minutes },
+                set: { monitor.interval($0); refresh() }
+            )) {
+                Text(bi("Выключена", "Off")).tag(0)
+                Text(bi("Каждые 5 минут", "Every 5 minutes")).tag(5)
+                Text(bi("Каждые 15 минут", "Every 15 minutes")).tag(15)
+                Text(bi("Раз в час", "Hourly")).tag(60)
+            }
+            Text(bi("Для активных исключений Wi-Fi проверяем сертификат и ответ сервера. Сайт видит ваш IP. Без входа, cookies и переходов по ссылкам. Для адресов с меткой smtp проверяем SMTP по TLS. Режим для сайта меняется правой кнопкой мыши.",
+                    "Checks the certificate and server response for active Wi-Fi exceptions. Servers see your IP. No sign-in, cookies or redirects. Names with an smtp label use SMTP over TLS. Right-click a site to change its mode."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if monitor.minutes > 0 {
+                HStack {
+                    if monitor.running {
+                        ProgressView().controlSize(.small)
+                        Text(bi("Проверяем…", "Checking…"))
+                    } else {
+                        Text(bi("Проверено сайтов · ", "Sites checked · ") + String(monitor.samples.count))
+                    }
+                    Spacer()
+                    Button(bi("Проверить сейчас", "Check now")) { monitor.invalidate(); refresh() }
+                        .disabled(monitor.running)
+                }
+            }
+        }
+    }
+}

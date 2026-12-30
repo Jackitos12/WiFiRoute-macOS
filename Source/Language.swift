@@ -75,6 +75,7 @@ extension GuideTopic {
             .init("Automatic recovery","Approve the helper, save rules and enable automatic recovery. Only selected managed sites qualify. Pause removes routes temporarily. Use Restore after the pause without a rule."),
             .init("Settings","Configure login, notifications and local log retention. Turning off the log clears previous entries.")])
         case .problems: return ("Troubleshooting","Check DNS, HTTPS and IP routing.",[
+            .init("Automatic checks","Choose an interval in Settings → Availability and certificates. Active managed exceptions are checked on one public IP per domain. Right-click to choose HTTPS, SMTP TLS or skip. Routing and server responses are separate. Domains sharing an IP are monitored individually. Select them together to change their route."),
             .init("HTTPS","The pulse icon checks the home page without signing in. A 403 response means the server denied access."),
             .init("Diagnostics","Expand Route details to see IPs. Review commands before pasting into Terminal. Remove personal data before sharing any report.")])
         case .updates: return ("Updates","Click the version number at the bottom.",[

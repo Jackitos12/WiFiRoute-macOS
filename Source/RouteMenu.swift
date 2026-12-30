@@ -248,6 +248,7 @@ struct RouteSettings: View {
             AppearanceOptions()
             RecoverySettings(m: m)
             StartupSettings()
+            SiteHealthSettings(monitor: m.health) { m.refresh() }
             Section(bi("Журнал ошибок", "Error log")) {
                 SupportLink()
                 Text(bi("Для поддержки. Хранится отдельно от журнала событий, без имён сайтов и IP.",

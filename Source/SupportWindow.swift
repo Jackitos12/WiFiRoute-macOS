@@ -27,6 +27,7 @@ struct SupportWindow: View {
         log.entries.filter {
             query.isEmpty || $0.fault.code.rawValue.localizedCaseInsensitiveContains(query)
                 || $0.fault.code.title.localizedCaseInsensitiveContains(query)
+                || $0.fault.siteNumber.map { "№" + String($0) == query } == true
                 || $0.fault.action.title.localizedCaseInsensitiveContains(query)
                 || $0.fault.action.rawValue.localizedCaseInsensitiveContains(query)
         }
@@ -60,16 +61,17 @@ struct SupportWindow: View {
                             "Old entries will be deleted immediately. Turning logging off clears this log."))
                 }
             }
-            Text(bi("На этом Mac хранится до 150 записей. Повторы за 10 минут объединяются. Домены, IP, имена Wi-Fi и текст команд сюда не записываются.",
-                    "Up to 150 entries on this Mac. Repeats within ten minutes are grouped. No domains, IP addresses, Wi-Fi names or command output."))
+            Text(bi("На этом Mac хранится до 150 записей. Повторы автопроверки сайтов объединяются за 6 часов, остальные за 10 минут. Домены, IP, имена Wi-Fi и текст команд сюда не записываются.",
+                    "Up to 150 entries on this Mac. Repeats are grouped over 6 hours for automatic site checks and 10 minutes otherwise. No domains, IP addresses, Wi-Fi names or command output."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField(bi("Поиск по коду, действию или ошибке","Search code, action or issue"), text: $query)
+            TextField(bi("Поиск по коду, № сайта, действию или ошибке","Search code, site number (№), action or issue"), text: $query)
                 .textFieldStyle(.roundedBorder)
             List(view, selection: Binding(get: { chosen?.id }, set: { selection = $0 })) { item in
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.last.formatted(date: .numeric, time: .standard)).monospacedDigit()
-                        Text(item.fault.action.title).font(.caption).foregroundStyle(.secondary)
+                        Text(item.fault.action.title + (item.fault.siteNumber.map { " · №\($0)" } ?? ""))
+                            .font(.caption).foregroundStyle(.secondary)
                     }.frame(width: 160, alignment: .leading)
                     Text(item.fault.code.rawValue).font(.system(.body, design: .monospaced).weight(.semibold))
                         .frame(width: 64, alignment: .leading)

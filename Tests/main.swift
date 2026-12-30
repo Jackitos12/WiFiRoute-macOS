@@ -198,6 +198,7 @@ for rows in 4...8 {
 }
 print("OK · список от четырёх до восьми полных строк при уменьшении и увеличении окна")
 try await testSupportLog()
+try await testHealth()
 try testRecovery()
 try testArchive()
 testChanges()

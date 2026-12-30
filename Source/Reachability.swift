@@ -1,6 +1,6 @@
 import Foundation
 
-// Requests are only made after an explicit click. A response from another
+// This manual check reads HTML only after an explicit click. A response from another
 // server is never counted as a success for the original host.
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -47,12 +47,25 @@ struct WebCheck {
         }
     }
 
+    static func issue(for error: Error) -> SupportCode {
+        switch (error as? URLError)?.code {
+        case .cannotFindHost, .dnsLookupFailed: return .dns
+        case .serverCertificateUntrusted, .serverCertificateHasBadDate,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid: return .certificate
+        case .secureConnectionFailed: return .tls
+        case .timedOut: return .timeout
+        case .cannotConnectToHost, .notConnectedToInternet: return .connect
+        default: return .https
+        }
+    }
+
     static func problem(_ error: Error) -> String {
         switch (error as? URLError)?.code {
         case .timedOut: return "Истекло время ожидания ответа"
         case .cannotFindHost, .dnsLookupFailed: return "DNS не нашёл адрес сайта"
-        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
-             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+        case .serverCertificateUntrusted, .serverCertificateHasBadDate,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid: return SupportCode.certificate.title
+        case .secureConnectionFailed:
             return "Не удалось подтвердить защищённое соединение HTTPS"
         case .notConnectedToInternet: return "Нет подключения к интернету"
         case .cannotConnectToHost: return "Не удалось подключиться к порту 443"
@@ -117,8 +130,7 @@ struct WebCheck {
             }
             result.links = PageLinks.hosts(base: url, location: redirect, html: String(decoding: html, as: UTF8.self))
         } catch {
-            let code = (error as? URLError)?.code
-            let issue: SupportCode = code == .cannotFindHost || code == .dnsLookupFailed ? .dns : .https
+            let issue = Self.issue(for: error)
             result.issue = SupportFault(.https, issue, report: info, system: SupportSystemError(error), route: path)
             result.error = problem(error)
         }

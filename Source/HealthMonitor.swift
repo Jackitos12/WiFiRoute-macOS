@@ -1,0 +1,324 @@
+import Combine
+import Foundation
+import Network
+import Security
+
+enum HealthService: String, Codable, CaseIterable {
+    case https, smtp, off
+
+    static func suggested(_ name: String) -> Self {
+        name.split(separator: ".").contains("smtp") ? .smtp : .https
+    }
+
+    var label: String {
+        switch self {
+        case .https: return "HTTPS · 443"
+        case .smtp: return "SMTP TLS · 465"
+        case .off: return bi("Не проверять", "Skip")
+        }
+    }
+}
+
+struct HealthTarget: Equatable {
+    let name: String
+    let number: Int
+    let service: HealthService
+    let route: Route
+
+    // Use a confirmed, owned Wi-Fi address, independent of the selection for edits.
+    // Don't re-resolve the host between validating DNS and opening the connection.
+    static func list(_ names: [String], report r: Report, options: [String: HealthService],
+                     paused: Set<String> = []) -> [Self] {
+        guard r.summary.ready else { return [] }
+        let owned = Dictionary(grouping: r.existing, by: \.ip)
+        var addresses = [String: Set<String>]()
+        for (ip, sites) in r.namesByIP {
+            for name in sites { addresses[name, default: []].insert(ip) }
+        }
+        return names.enumerated().compactMap { index, name in
+            let service = options[name] ?? .suggested(name)
+            guard service != .off, !paused.contains(name), valid(name), family(name) == nil,
+                  ![".local", ".localhost", ".internal", ".home.arpa"].contains(where: name.hasSuffix),
+                  r.exceptions.contains(name), !r.dnsFailures.contains(name),
+                  !r.partial.contains(name), !r.staleSites.contains(name),
+                  let ips = addresses[name], ips.allSatisfy(RecoveryRequest.publicAddress) else { return nil }
+            let live = ips.subtracting(r.unavailableIPs)
+            guard !live.isEmpty, live.isSubset(of: r.confirmedIPs) else { return nil }
+            var eligible = [Route]()
+            for ip in live {
+                guard let choices = owned[ip], choices.count == 1, let route = choices.first,
+                      route.safe, let f = family(ip), let gateway = r.gateways[f],
+                      route.gw == gateway.gw, route.dev == gateway.dev else { return nil }
+                eligible.append(route)
+            }
+            // Probe one stable address per domain, preferring IPv4 on dual-stack networks.
+            guard let route = eligible.min(by: {
+                (family($0.ip) == "inet" ? 0 : 1, $0.ip) < (family($1.ip) == "inet" ? 0 : 1, $1.ip)
+            }) else { return nil }
+            return HealthTarget(name: name, number: index + 1, service: service, route: route)
+        }
+    }
+}
+
+enum HealthResult: Equatable {
+    case http(Int), smtp, certificate(Int), tls(Int), timeout, connection(Int), invalid
+
+    var title: String {
+        switch self {
+        case .http(let n): return (200...299).contains(n) ? "HTTPS ✓" : "HTTP \(n)"
+        case .smtp: return "SMTP TLS ✓"
+        case .certificate: return bi("Ошибка сертификата", "Certificate error")
+        case .tls: return bi("Ошибка TLS", "TLS error")
+        case .timeout: return bi("Тайм-аут", "Timeout")
+        case .connection: return bi("Нет связи", "Offline")
+        case .invalid: return bi("Нет ответа", "Bad reply")
+        }
+    }
+
+    var code: SupportCode? {
+        switch self {
+        case .http(let n): return n >= 400 ? .http : nil
+        case .smtp: return nil
+        case .certificate: return .certificate
+        case .tls: return .tls
+        case .timeout: return .timeout
+        case .connection: return .connect
+        case .invalid: return .response
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .http(let n): return "HTTP \(n) · " + displayText(WebCheck.description(n))
+        case .smtp: return bi("SMTP ответил по TLS", "SMTP replied over TLS")
+        default: return code?.title ?? title
+        }
+    }
+
+    func fault(target: HealthTarget, report: Report, elapsed: Int) -> SupportFault? {
+        guard let code else { return nil }
+        var system: SupportSystemError?
+        var status: Int?
+        switch self {
+        case .certificate(let value), .tls(let value):
+            system = SupportSystemError(NSError(domain: NSOSStatusErrorDomain, code: value))
+        case .connection(let value):
+            system = SupportSystemError(NSError(domain: NSPOSIXErrorDomain, code: value))
+        case .http(let value): status = value
+        case .timeout: system = SupportSystemError(URLError(.timedOut))
+        default: break
+        }
+        return SupportFault(target.service == .smtp ? .smtpCheck : .webCheck, code, report: report,
+                            system: system, http: status, elapsedMS: elapsed, route: .wifiException,
+                            siteNumber: target.number)
+    }
+
+    static func failure(_ error: NWError) -> Self {
+        switch error {
+        case .tls(let value):
+            switch value {
+            case errSSLXCertChainInvalid, errSSLBadCert, errSSLUnknownRootCert, errSSLNoRootCert,
+                 errSSLCertExpired, errSSLCertNotYetValid, errSSLHostNameMismatch,
+                 errSecNotTrusted, errSecCertificateExpired, errSecCertificateNotValidYet:
+                return .certificate(Int(value))
+            default: return .tls(Int(value))
+            }
+        case .posix(let value): return value == .ETIMEDOUT ? .timeout : .connection(Int(value.rawValue))
+        default: return .invalid
+        }
+    }
+
+    static func firstLine(_ line: String, for service: HealthService) -> Self {
+        if service == .smtp { return line.hasPrefix("220 ") || line.hasPrefix("220-") ? .smtp : .invalid }
+        let parts = line.split(separator: " ", maxSplits: 2)
+        guard service == .https, parts.count >= 2, ["HTTP/1.0", "HTTP/1.1"].contains(parts[0]),
+              parts[1].count == 3, let n = Int(parts[1]), (200...599).contains(n) else { return .invalid }
+        return .http(n)
+    }
+}
+
+// Only this serial queue accesses the connection, continuation and timeout.
+// Trust evaluation stays with macOS. The original DNS name is the TLS identity.
+private final class HealthConnection: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "WiFiRoute.health")
+    private var socket: NWConnection?
+    private var deadline: DispatchWorkItem?
+    private var completion: CheckedContinuation<HealthResult, Never>?
+    private var interrupted = false
+    private var buffer = Data()
+
+    static func run(_ target: HealthTarget) async -> HealthResult {
+        let probe = HealthConnection()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { reply in
+                probe.queue.async {
+                    probe.completion = reply
+                    if probe.interrupted { probe.finish(.invalid) } else { probe.start(target) }
+                }
+            }
+        } onCancel: {
+            probe.queue.async {
+                probe.interrupted = true
+                probe.finish(.invalid)
+            }
+        }
+    }
+
+    private func finish(_ result: HealthResult) {
+        guard let reply = completion else { return }
+        completion = nil
+        deadline?.cancel()
+        deadline = nil
+        socket?.stateUpdateHandler = nil
+        socket?.cancel()
+        socket = nil
+        reply.resume(returning: result)
+    }
+
+    private func start(_ target: HealthTarget) {
+        guard target.service != .off, valid(target.name), family(target.name) == nil,
+              RecoveryRequest.publicAddress(target.route.ip) else { finish(.invalid); return }
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, target.name)
+        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        parameters.requiredInterfaceType = .wifi
+        let connection = NWConnection(host: NWEndpoint.Host(target.route.ip),
+                                      port: target.service == .smtp ? 465 : 443, using: parameters)
+        socket = connection
+        let timer = DispatchWorkItem { [weak self] in self?.finish(.timeout) }
+        deadline = timer
+        queue.asyncAfter(deadline: .now() + 10, execute: timer)
+        connection.stateUpdateHandler = { [weak self] state in
+            guard let self, self.completion != nil else { return }
+            switch state {
+            case .ready:
+                if target.service == .smtp {
+                    self.readLine(.smtp)
+                } else {
+                    let request = "HEAD / HTTP/1.1\r\nHost: \(target.name)\r\nConnection: close\r\n\r\n"
+                    self.socket?.send(content: Data(request.utf8), completion: .contentProcessed { [weak self] error in
+                        if let error { self?.finish(.failure(error)) } else { self?.readLine(.https) }
+                    })
+                }
+            case .failed(let error), .waiting(let error): self.finish(.failure(error))
+            case .cancelled: self.finish(.invalid)
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    private func readLine(_ service: HealthService) {
+        socket?.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] data, _, end, error in
+            guard let self, self.completion != nil else { return }
+            if let data { self.buffer.append(data) }
+            if let newline = self.buffer.firstIndex(of: 10) {
+                let line = String(decoding: self.buffer[..<newline], as: UTF8.self)
+                    .trimmingCharacters(in: .newlines)
+                self.finish(.firstLine(line, for: service))
+            } else if let error { self.finish(.failure(error)) }
+            else if end || self.buffer.count >= 2048 { self.finish(.invalid) }
+            else { self.readLine(service) }
+        }
+    }
+}
+
+struct HealthSample {
+    let target: HealthTarget
+    let result: HealthResult
+    let date: Date
+    var detail: String {
+        target.service.label + " · " + result.detail + " · " + date.formatted(date: .omitted, time: .standard)
+    }
+}
+
+@MainActor final class HealthMonitor: ObservableObject {
+    typealias Probe = (HealthTarget) async -> HealthResult
+    static let intervals = [0, 5, 15, 60]
+    @Published private(set) var samples = [String: HealthSample]()
+    @Published private(set) var running = false
+    @Published private(set) var minutes: Int
+    @Published private(set) var options: [String: HealthService]
+    private let defaults: UserDefaults
+    private let log: SupportLog
+    private let probe: Probe
+    private var task: Task<Void, Never>?
+    private var lastTargets = [HealthTarget]()
+    private var generation = 0
+
+    init(defaults: UserDefaults, log: SupportLog, defaultMinutes: Int, probe: @escaping Probe = HealthConnection.run) {
+        self.defaults = defaults
+        self.log = log
+        self.probe = probe
+        let saved = defaults.object(forKey: "health.minutes") as? Int ?? defaultMinutes
+        minutes = Self.intervals.contains(saved) ? saved : 0
+        options = (defaults.dictionary(forKey: "health.services") as? [String: String] ?? [:])
+            .compactMapValues(HealthService.init(rawValue:))
+    }
+
+    func interval(_ value: Int) {
+        guard Self.intervals.contains(value) else { return }
+        invalidate()
+        minutes = value
+        defaults.set(value, forKey: "health.minutes")
+    }
+
+    func setService(_ value: HealthService?, for name: String) {
+        cancel()
+        options[name] = value
+        samples[name] = nil
+        defaults.set(options.mapValues(\.rawValue), forKey: "health.services")
+    }
+
+    func cancel() {
+        generation += 1
+        task?.cancel()
+        task = nil
+        running = false
+    }
+
+    func invalidate() {
+        cancel()
+        lastTargets = []
+        samples = [:]
+    }
+
+    func update(names: [String], report: Report, paused: Set<String>, now: Date = Date()) {
+        guard minutes > 0 else { return }
+        let targets = HealthTarget.list(names, report: report, options: options, paused: paused)
+        if targets != lastTargets {
+            cancel()
+            lastTargets = targets
+            samples = samples.filter { targets.contains($0.value.target) }
+        }
+        guard !running else { return }
+        let due = targets.filter {
+            guard let date = samples[$0.name]?.date else { return true }
+            return date > now || now.timeIntervalSince(date) >= Double(minutes * 60)
+        }
+        guard !due.isEmpty else { return }
+        let ticket = generation
+        running = true
+        task = Task { [weak self, probe] in
+            await withTaskGroup(of: (HealthTarget, HealthResult, Int).self) { group in
+                var work = due.makeIterator()
+                func submit(_ target: HealthTarget) {
+                    group.addTask {
+                        guard !Task.isCancelled else { return (target, .invalid, 0) }
+                        let start = DispatchTime.now().uptimeNanoseconds
+                        let value = await probe(target)
+                        return (target, value, Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000))
+                    }
+                }
+                for _ in 0..<3 { if let target = work.next() { submit(target) } }
+                for await (target, result, ms) in group {
+                    guard !Task.isCancelled, let self, self.generation == ticket else { group.cancelAll(); return }
+                    self.samples[target.name] = HealthSample(target: target, result: result, date: Date())
+                    if let fault = result.fault(target: target, report: report, elapsed: ms) { self.log.record(fault) }
+                    if let target = work.next() { submit(target) }
+                }
+            }
+            if self?.generation == ticket { self?.running = false; self?.task = nil }
+        }
+    }
+}

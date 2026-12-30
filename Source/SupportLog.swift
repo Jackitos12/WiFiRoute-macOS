@@ -5,10 +5,13 @@ import Combine
 // Error description, URL, site name, command, raw network output or preference dump.
 enum SupportAction: String, Codable {
     case monitor, enable, disable, adopt, repair, pause, restore, automatic, https, related
+    case webCheck, smtpCheck
     case updateCheck, updateInstall, startup, notifications, helper, exportList, importList, restoreList, diagnostics
 
     var title: String {
         switch self {
+        case .webCheck: return bi("Авто · HTTPS", "Auto · HTTPS")
+        case .smtpCheck: return bi("Авто · SMTP TLS", "Auto · SMTP TLS")
         case .monitor: return bi("Проверка маршрутов", "Route check")
         case .enable: return bi("Включение обхода", "Enable bypass")
         case .disable: return bi("Снятие обхода", "Disable bypass")
@@ -37,6 +40,7 @@ enum SupportCode: String, Codable, CaseIterable {
     case dns = "DNS01", shared = "RT06", gateway = "RT07", partial = "RT08", lost = "RT09"
     case policy = "AUTO01", permission = "AUTO02", connection = "AUTO03", worker = "AUTO04", registration = "AUTO05"
     case https = "WEB01", http = "WEB02", body = "WEB03", related = "WEB04"
+    case certificate = "TLS01", tls = "TLS02", timeout = "WEB05", connect = "WEB06", response = "WEB07"
     case feed = "UP01", rate = "UP02", download = "UP03", signature = "UP04", stage = "UP05", restart = "UP06"
     case login = "OS01", notices = "OS02", denied = "OS03"
     case archive = "FILE01", clipboard = "OS04", terminal = "OS05"
@@ -62,6 +66,11 @@ enum SupportCode: String, Codable, CaseIterable {
         case .http: return bi("Сервер вернул ошибку HTTP", "Server returned an HTTP error")
         case .body: return bi("Страница прочитана не полностью", "Incomplete HTTP response")
         case .related: return bi("Не удалось проверить связанные домены", "Related domain check failed")
+        case .certificate: return bi("macOS не подтвердила сертификат", "Certificate not trusted by macOS")
+        case .tls: return bi("Не удалось установить соединение TLS", "TLS handshake failed")
+        case .timeout: return bi("Сервер не ответил вовремя", "Server timed out")
+        case .connect: return bi("Не удалось подключиться к серверу", "Could not connect to server")
+        case .response: return bi("Не получен ожидаемый ответ сервера", "Unexpected or missing server response")
         case .feed: return bi("Не удалось проверить выпуск", "Release check failed")
         case .rate: return bi("GitHub ограничил число запросов", "GitHub rate limit")
         case .download: return bi("Ошибка загрузки обновления", "Update download failed")
@@ -182,9 +191,12 @@ struct SupportFault: Codable, Equatable {
     let http: Int?
     let elapsedMS: Int?
     let route: WebPath?
+    // One-based position in the local list when the incident occurred. Never a hostname.
+    let siteNumber: Int?
     enum WebPath: String, Codable { case wifiException, wifi, vpn, partial, unknown }
     init(_ action: SupportAction, _ code: SupportCode, report: Report? = nil,
-         system: SupportSystemError? = nil, http: Int? = nil, elapsedMS: Int? = nil, route: WebPath? = nil) {
+         system: SupportSystemError? = nil, http: Int? = nil, elapsedMS: Int? = nil, route: WebPath? = nil, siteNumber: Int? = nil) {
+        self.siteNumber = siteNumber
         self.build = SupportBuild()
         self.action = action
         self.code = code
@@ -196,7 +208,7 @@ struct SupportFault: Codable, Equatable {
     }
     func sameFailure(as other: Self) -> Bool {
         build == other.build && action == other.action && code == other.code && system == other.system &&
-            network == other.network && http == other.http && route == other.route
+            siteNumber == other.siteNumber && network == other.network && http == other.http && route == other.route
     }
 }
 
@@ -290,7 +302,8 @@ struct SupportReport: Identifiable {
         guard days > 0 else { return }
         prune(now: now)
         var list = entries
-        if let index = list.firstIndex(where: { $0.fault.sameFailure(as: fault) && now.timeIntervalSince($0.first) < 600 }) {
+        let window: TimeInterval = fault.action == .webCheck || fault.action == .smtpCheck ? 6 * 3600 : 600
+        if let index = list.firstIndex(where: { $0.fault.sameFailure(as: fault) && now.timeIntervalSince($0.first) < window }) {
             var item = list.remove(at: index)
             item.last = now
             item.repeats = min(item.repeats, 999999) + 1

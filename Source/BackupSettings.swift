@@ -28,6 +28,8 @@ extension Model {
         defer { restoringList = false }
         recovery.enabled = false
         recovery.forget(Set(names).subtracting(archive.names))
+        health.invalidate()
+        for name in Set(health.options.keys).subtracting(archive.names) { health.setService(nil, for: name) }
         names = archive.names
         groups = archive.groups
         selected = archive.selected
