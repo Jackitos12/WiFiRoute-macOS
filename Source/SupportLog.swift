@@ -68,7 +68,7 @@ enum SupportCode: String, Codable, CaseIterable {
         case .http: return bi("Сервер вернул ошибку HTTP", "Server returned an HTTP error")
         case .body: return bi("Страница прочитана не полностью", "Incomplete HTTP response")
         case .related: return bi("Не удалось проверить связанные домены", "Related domain check failed")
-        case .certificate: return bi("macOS не подтвердила сертификат", "Certificate not trusted by macOS")
+        case .certificate: return bi("macOS не доверяет сертификату", "macOS does not trust the certificate")
         case .tls: return bi("Не удалось установить соединение TLS", "TLS handshake failed")
         case .timeout: return bi("Сервер не ответил вовремя", "Server timed out")
         case .connect: return bi("Не удалось подключиться к серверу", "Could not connect to server")
@@ -216,6 +216,10 @@ struct SupportFault: Codable, Equatable {
     var description: String {
         if level == .warning, let http { return HealthService.warningText(http) }
         if level == nil { return bi("Тип адреса не сохранён", "Address type not recorded") }
+        if code == .certificate, let system {
+            if system.source == .osStatus { return HealthResult.certificate(system.number).title }
+            if system.source == .url { return WebCheck.problem(URLError(URLError.Code(rawValue: system.number))) }
+        }
         return code.title
     }
     enum WebPath: String, Codable { case wifiException, wifi, vpn, partial, unknown }

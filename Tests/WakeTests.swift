@@ -2,6 +2,7 @@ import Foundation
 
 // The clock is advanced by the test, including completions that arrive after cancellation.
 @MainActor private final class WakeClock {
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
     private var pending: [(Int, CheckedContinuation<Void, Never>)] = []
     func wait(_ seconds: Int) async {
         await withCheckedContinuation { pending.append((seconds, $0)) }
@@ -10,6 +11,7 @@ import Foundation
     func advance(_ seconds: Int) async throws {
         try await eventually { self.next != nil }
         precondition(next == seconds)
+        now.addTimeInterval(TimeInterval(seconds))
         pending.removeFirst().1.resume()
         await Task.yield()
     }
@@ -85,8 +87,8 @@ private actor ProbeScript {
 
     let clock = WakeClock(), retry = WakeClock()
     let script = ProbeScript([names[0]:[.http(200),.timeout,.connection(49),.http(204)],
-                              names[1]:[.http(200),.http(401)], names[2]:[.http(200),.certificate(-9808)]])
-    let monitor = HealthMonitor(defaults:memory,log:log,defaultMinutes:15,delay:retry.wait,probe:{ await script.reply($0) })
+                              names[1]:[.http(200),.http(401)], names[2]:[.http(200),.certificate(-9808),.http(200)]])
+    let monitor = HealthMonitor(defaults:memory,log:log,defaultMinutes:15,clock:{ retry.now },delay:retry.wait,probe:{ await script.reply($0) })
     var inspections = 0
     var network: WakeRefresh!
     var current = good
@@ -189,7 +191,20 @@ private actor ProbeScript {
     print("OK · запоздалый ответ до сна, повторное засыпание и отмена устаревшей проверки сети")
 
     log.clear()
-    let failed = HealthMonitor(defaults:memory,log:log,defaultMinutes:15,delay:retry.wait,probe:{ _ in .timeout })
+    // The five- and fifteen-second retries already used 20 seconds of the
+    // certificate's minute. A sibling on the same IP must keep its own interval.
+    let healthyDate = monitor.lastCheck(names[0])
+    let warningDate = monitor.lastCheck(names[1])
+    try await retry.advance(40)
+    try await eventually { monitor.samples[names[2]]?.result == .http(200) }
+    precondition(!monitor.awaitingResponse(names[2]) && monitor.lastCheck(names[2]) == retry.now)
+    precondition(monitor.lastCheck(names[0]) == healthyDate && monitor.lastCheck(names[1]) == warningDate)
+    precondition(retry.next == nil && inspections == 9)
+    print("OK · устранение ошибки сертификата без повтора исправных сайтов и предупреждений")
+
+    let slow = ProbeScript([names[0]: [.timeout, .timeout, .timeout, .timeout, .http(200), .timeout]])
+    let failed = HealthMonitor(defaults:memory,log:log,defaultMinutes:15,clock:{ retry.now },delay:retry.wait,
+                               probe:{ await slow.reply($0) })
     failed.setService(.off,for:names[1])
     func inspectAgain() { failed.update(names:names,report:good,paused:[names[2]]) }
     failed.requestInspection = inspectAgain
@@ -202,6 +217,19 @@ private actor ProbeScript {
     precondition(failed.awaitingResponse(names[0]))
     precondition(!failed.running && failed.samples.count == 1 && failed.retrying.isEmpty)
     precondition(log.entries.count == 1 && log.entries.first?.repeats == 1)
+    try await eventually { retry.next == 60 }
+    let firstTimeout = failed.lastCheck(names[0])!
+    try await retry.advance(60)
+    try await eventually { retry.next == 60 }
+    precondition(log.entries[0].repeats == 2 && failed.lastCheck(names[0]) == firstTimeout.addingTimeInterval(60))
+    try await retry.advance(60)
+    try await eventually { failed.samples[names[0]]?.result == .http(200) }
+    let hits = await slow.calls
+    precondition(hits == [names[0]:5] && !failed.awaitingResponse(names[0]) && retry.next == nil)
+    precondition(!failed.samples[names[0]]!.due(at: retry.now.addingTimeInterval(899), minutes: 15))
+    precondition(failed.samples[names[0]]!.due(at: retry.now.addingTimeInterval(900), minutes: 15))
+    precondition(log.entries.count == 1 && log.entries.first?.repeats == 2)
+    print("OK · тайм-ауты через 5, 15, 60, 60 секунд, снятие красного статуса и возврат к 15 минутам")
     var changed = good
     changed.summary.vpn = "Не подключён"
     failed.update(names:names,report:changed,paused:[names[2]])

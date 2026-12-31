@@ -5,6 +5,18 @@ struct SiteHealthBadge: View {
     let name: String
 
     var body: some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            status
+            if let date = monitor.lastCheck(name) {
+                Text(date.formatted(date: .omitted, time: .standard))
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    .help(bi("Последняя проверка сайта", "Last site check"))
+                    .accessibilityLabel(bi("Проверено в ", "Checked at ") + date.formatted(date: .omitted, time: .standard))
+            }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
         if monitor.checking.contains(name) || monitor.retrying.contains(name) {
             Text(monitor.checking.contains(name) ? bi("Проверка…", "Checking…") : bi("Повтор…", "Retrying…"))
                 .font(.caption).foregroundStyle(.secondary).fixedSize()
@@ -76,6 +88,9 @@ struct SiteHealthSettings: View {
                     "HTTP 400 and 401 are warnings for service HTTPS addresses. Choose the address type in Automatic site check."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if monitor.minutes > 0 {
+                Text(bi("Сайты с ошибкой проверяются раз в минуту до восстановления. Для остальных сайтов, включая предупреждения, действует выбранный интервал.",
+                        "Sites with errors are rechecked every minute until recovery. Other sites, including warnings, keep the selected interval."))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     if monitor.running {
                         ProgressView().controlSize(.small)

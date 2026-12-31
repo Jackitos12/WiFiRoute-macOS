@@ -63,8 +63,9 @@ struct WebCheck {
         switch (error as? URLError)?.code {
         case .timedOut: return "Истекло время ожидания ответа"
         case .cannotFindHost, .dnsLookupFailed: return "DNS не нашёл адрес сайта"
-        case .serverCertificateUntrusted, .serverCertificateHasBadDate,
-             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid: return SupportCode.certificate.title
+        case .serverCertificateUntrusted, .serverCertificateHasUnknownRoot: return SupportCode.certificate.title
+        case .serverCertificateHasBadDate: return bi("Проверьте срок сертификата", "Check certificate dates")
+        case .serverCertificateNotYetValid: return bi("Сертификат ещё не действует", "Certificate not yet valid")
         case .secureConnectionFailed:
             return "Не удалось подтвердить защищённое соединение HTTPS"
         case .notConnectedToInternet: return "Нет подключения к интернету"

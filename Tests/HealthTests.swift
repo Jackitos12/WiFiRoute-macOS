@@ -86,6 +86,34 @@ import Security
     precondition(WebCheck.issue(for: URLError(.timedOut)) == .timeout)
     print("OK · HTTPS, коды сервера, SMTP TLS, сертификаты, пауза и фильтр адресов")
 
+    let moment = Date()
+    func sample(_ result: HealthResult, _ service: HealthService = .https) -> HealthSample {
+        let target = HealthTarget(name: one, number: 1, service: service, route: a)
+        return HealthSample(target: target, result: result, date: moment)
+    }
+    for minutes in [5, 15, 60] {
+        for healthy in [sample(.http(301)), sample(.smtp, .smtp), sample(.http(401), .serviceHTTPS), sample(.http(400), .serviceHTTPS)] {
+            precondition(!healthy.needsRecheck)
+            precondition(!healthy.due(at: moment.addingTimeInterval(Double(minutes * 60 - 1)), minutes: minutes))
+            precondition(healthy.due(at: moment.addingTimeInterval(Double(minutes * 60)), minutes: minutes))
+        }
+        for result in [HealthResult.timeout, .invalid, .tls(-9800), .certificate(-9808), .connection(49), .http(401), .http(503)] {
+            let fault = sample(result)
+            precondition(fault.needsRecheck && !fault.due(at: moment.addingTimeInterval(59), minutes: minutes))
+            precondition(fault.due(at: moment.addingTimeInterval(60), minutes: minutes))
+            precondition(!fault.due(at: moment.addingTimeInterval(600), minutes: 0))
+        }
+    }
+    print("OK · 60 секунд только для ошибок, сохранение 5/15/60 минут и служебных предупреждений")
+    let rejected = HealthResult.certificate(-9808)
+    precondition(rejected.title == bi("macOS не доверяет сертификату", "macOS does not trust the certificate"))
+    precondition(rejected.detail == WebCheck.problem(URLError(.serverCertificateUntrusted)))
+    precondition(rejected.fault(target: targets[0], report: report, elapsed: 10)?.description == rejected.title)
+    let expired = HealthResult.failure(.tls(errSSLCertExpired))
+    let wrongName = HealthResult.failure(.tls(errSSLHostNameMismatch))
+    precondition(Set([rejected.title, expired.title, wrongName.title]).count == 3)
+    precondition(sample(rejected).detail.contains(sample(rejected).checkTime))
+    print("OK · недоверенный сертификат, срок, имя, журнал и время проверки")
     let log = SupportLog(defaults: memory)
     let checks = HealthMonitor(defaults: memory, log: log, defaultMinutes: 0, probe: { target in
         target.service == .smtp ? .certificate(-9808) : .http(400)
@@ -104,9 +132,9 @@ import Security
     precondition(Set(log.entries.compactMap { $0.fault.siteNumber }) == [1,2,3])
     precondition(log.entries.allSatisfy { $0.repeats == 1 })
     let last = checks.samples.values.map(\.date).max()!
-    checks.update(names: names, report: report, paused: [], now: last.addingTimeInterval(800))
+    checks.update(names: names, report: report, paused: [], now: last.addingTimeInterval(50))
     precondition(!checks.running)
-    checks.update(names: names, report: report, paused: [], now: last.addingTimeInterval(901))
+    checks.update(names: names, report: report, paused: [], now: last.addingTimeInterval(61))
     precondition(checks.running)
     try await settle(checks)
     let text = try SupportReport(date: Date(), entries: log.entries, current: SupportNetwork(report)).text()
