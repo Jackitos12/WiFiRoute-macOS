@@ -103,6 +103,10 @@ struct RouteReview {
         var eligible = Set<String>()
         var retired = Set<Route>()
         for (name, prior) in watch.sites {
+            if r.staleSources.contains(name) {
+                issues[name] = "Примените обход заново"
+                continue
+            }
             guard !r.dnsFailures.contains(name), let ips = addresses[name] else {
                 issues[name] = "Не удалось проверить DNS"
                 continue

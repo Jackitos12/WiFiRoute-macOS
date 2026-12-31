@@ -30,6 +30,8 @@ enum InterfaceLanguage {
         "Истекло время ожидания ответа":"Request timed out", "Нет подключения к интернету":"Offline",
         "Не удалось подтвердить защищённое соединение HTTPS":"HTTPS verification failed",
         "Не удалось подключиться к порту 443":"Could not connect to port 443",
+        "У маршрута прежний IP Wi-Fi":"Route uses old Wi-Fi IP", "прежний IP Wi-Fi":"old Wi-Fi IP",
+        "Примените обход заново":"Reapply the bypass",
         "Обход":"Bypass", "Шлюз":"Gateway", "Сеть":"Network", "Ошибка":"Error",
         "исключение для ":"exception for ", " из ":" of ", "под управлением":"managed",
         "внешний маршрут":"external route", "уже используется":"already in use",
@@ -71,6 +73,8 @@ extension GuideTopic {
             .init("Wi-Fi and VPN","The dashboard shows routing by interface. A green bypass check confirms a host route. It does not guarantee the site will respond."),
             .init("IPv6","Expand Route details to check both IP families. An unavailable IPv6 network may still support IPv4.")])
         case .monitoring: return ("Monitoring","Review changes after sleep or switching networks.",[
+            .init("After sleep or a network change","WiFiRoute rechecks Wi-Fi, VPN, DNS and routes. If enabled, automatic site checks resume when the network returns without waiting for the usual interval. Temporary failures get up to two retries after 5 and then 15 seconds. Wi-Fi route describes only the path."),
+            .init("Route uses old Wi-Fi IP","Your Mac has a new address. If this persists, select only affected managed sites, including any sharing an IP. Choose Restore normal route, then Apply via Wi-Fi. In between, traffic follows the normal route, possibly via VPN. Checks alone do not change routes."),
             .init("Restore","Select affected sites and inspect the proposed changes. Shared routes may require selecting all affected sites."),
             .init("Automatic recovery","Approve the helper, save rules and enable automatic recovery. Only selected managed sites qualify. Pause removes routes temporarily. Use Restore after the pause without a rule."),
             .init("Settings","Configure login, notifications and local log retention. Turning off the log clears previous entries.")])

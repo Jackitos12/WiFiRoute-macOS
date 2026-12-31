@@ -91,6 +91,13 @@ enum HealthResult: Equatable {
         }
     }
 
+    var transient: Bool {
+        switch self {
+        case .timeout, .connection, .invalid: return true
+        default: return false
+        }
+    }
+
     var code: SupportCode? {
         switch self {
         case .http(let n): return n >= 400 ? .http : nil
@@ -264,6 +271,19 @@ struct HealthSample {
     static let intervals = [0, 5, 15, 60]
     @Published private(set) var samples = [String: HealthSample]()
     @Published private(set) var running = false
+    @Published private(set) var checking = Set<String>()
+    @Published private(set) var retrying = Set<String>()
+    var requestInspection: (() -> Void)?
+    private let delay: WakeRefresh.Delay
+    private var retryTask: Task<Void, Never>?
+    private var attempt = 0
+
+    private struct ConnectionState: Equatable {
+        let vpn, traffic: String
+        let gateways: [String: Route]
+        let addresses: Set<String>?
+    }
+    private var connection: ConnectionState?
     @Published private(set) var minutes: Int
     @Published private(set) var options: [String: HealthService]
     private let defaults: UserDefaults
@@ -273,7 +293,10 @@ struct HealthSample {
     private var lastTargets = [HealthTarget]()
     private var generation = 0
 
-    init(defaults: UserDefaults, log: SupportLog, defaultMinutes: Int, probe: @escaping Probe = HealthConnection.run) {
+    init(defaults: UserDefaults, log: SupportLog, defaultMinutes: Int,
+         delay: @escaping WakeRefresh.Delay = { try await Task.sleep(for: .seconds($0)) },
+         probe: @escaping Probe = HealthConnection.run) {
+        self.delay = delay
         self.defaults = defaults
         self.log = log
         self.probe = probe
@@ -281,6 +304,10 @@ struct HealthSample {
         minutes = Self.intervals.contains(saved) ? saved : 0
         options = (defaults.dictionary(forKey: "health.services") as? [String: String] ?? [:])
             .compactMapValues(HealthService.init(rawValue:))
+    }
+
+    func awaitingResponse(_ name: String) -> Bool {
+        checking.contains(name) || retrying.contains(name) || samples[name]?.result.transient == true
     }
 
     func interval(_ value: Int) {
@@ -301,29 +328,42 @@ struct HealthSample {
         generation += 1
         task?.cancel()
         task = nil
+        retryTask?.cancel()
+        retryTask = nil
+        attempt = 0
+        checking = []
+        retrying = []
         running = false
     }
 
     func invalidate() {
         cancel()
+        connection = nil
         lastTargets = []
         samples = [:]
     }
 
     func update(names: [String], report: Report, paused: Set<String>, now: Date = Date()) {
         guard minutes > 0 else { return }
+        let state = ConnectionState(vpn: report.summary.vpn, traffic: report.summary.traffic,
+                                    gateways: report.gateways, addresses: report.interfaceIPv4)
+        if let connection, state != connection { invalidate() }
+        connection = state
         let targets = HealthTarget.list(names, report: report, options: options, paused: paused)
         if targets != lastTargets {
             cancel()
             lastTargets = targets
             samples = samples.filter { targets.contains($0.value.target) }
         }
-        guard !running else { return }
+        guard !running, retryTask == nil else { return }
         let due = targets.filter {
             guard let date = samples[$0.name]?.date else { return true }
             return date > now || now.timeIntervalSince(date) >= Double(minutes * 60)
         }
         guard !due.isEmpty else { return }
+        if retrying.isEmpty { attempt = 0 }
+        retrying = []
+        checking = Set(due.map(\.name))
         let ticket = generation
         running = true
         task = Task { [weak self, probe] in
@@ -340,12 +380,30 @@ struct HealthSample {
                 for _ in 0..<3 { if let target = work.next() { submit(target) } }
                 for await (target, result, ms) in group {
                     guard !Task.isCancelled, let self, self.generation == ticket else { group.cancelAll(); return }
-                    self.samples[target.name] = HealthSample(target: target, result: result, date: Date())
-                    if let fault = result.fault(target: target, report: report, elapsed: ms) { self.log.record(fault) }
+                    self.checking.remove(target.name)
+                    if result.transient && self.attempt < 2 && self.requestInspection != nil {
+                        self.samples[target.name] = nil
+                        self.retrying.insert(target.name)
+                    } else {
+                        self.samples[target.name] = HealthSample(target: target, result: result, date: Date())
+                        if let fault = result.fault(target: target, report: report, elapsed: ms) { self.log.record(fault) }
+                    }
                     if let target = work.next() { submit(target) }
                 }
             }
-            if self?.generation == ticket { self?.running = false; self?.task = nil }
+            guard let self, self.generation == ticket else { return }
+            self.running = false
+            self.task = nil
+            guard !self.retrying.isEmpty else { return }
+            let seconds = self.attempt == 0 ? 5 : 15
+            self.attempt += 1
+            // Re-resolve and validate the route before retrying only missing results.
+            self.retryTask = Task { [weak self, delay = self.delay] in
+                do { try await delay(seconds) } catch { return }
+                guard !Task.isCancelled, let self, self.generation == ticket else { return }
+                self.retryTask = nil
+                self.requestInspection?()
+            }
         }
     }
 }

@@ -38,6 +38,7 @@ enum SupportAction: String, Codable {
 enum SupportCode: String, Codable, CaseIterable {
     case inspect = "RT01", changed = "RT02", apply = "RT03", verify = "RT04", mismatch = "RT05"
     case dns = "DNS01", shared = "RT06", gateway = "RT07", partial = "RT08", lost = "RT09"
+    case sourceIP = "RT10"
     case policy = "AUTO01", permission = "AUTO02", connection = "AUTO03", worker = "AUTO04", registration = "AUTO05"
     case https = "WEB01", http = "WEB02", body = "WEB03", related = "WEB04"
     case certificate = "TLS01", tls = "TLS02", timeout = "WEB05", connect = "WEB06", response = "WEB07"
@@ -56,6 +57,7 @@ enum SupportCode: String, Codable, CaseIterable {
         case .shared: return bi("Выбор ограничен общим IP", "Shared IP limits selection")
         case .gateway: return bi("Изменился или недоступен шлюз Wi-Fi", "Wi-Fi gateway changed or unavailable")
         case .partial: return bi("Исключение работает частично", "Partial bypass")
+        case .sourceIP: return bi("Маршрут ссылается на прежний IP Wi-Fi", "Route still uses the previous Wi-Fi IP")
         case .lost: return bi("Управляемый обход требует проверки", "Managed bypass needs review")
         case .policy: return bi("Правила не разрешают восстановление", "Recovery blocked by policy")
         case .permission: return bi("Нет разрешения помощника", "Helper not authorized")
@@ -159,7 +161,7 @@ struct SupportNetwork: Codable, Equatable {
         shared = report.sharedIPs.count
         dnsFailures = report.dnsFailures.count
         partial = report.partial.count
-        stale = report.staleSites.count
+        stale = report.staleSites.union(report.staleSources).count
         additions = report.plan.additions.count
         removals = report.plan.removals.count
         repairs = report.repairs.count
@@ -175,8 +177,9 @@ struct SupportNetwork: Codable, Equatable {
         if !r.dnsFailures.isEmpty { codes.append(.dns) }
         if !r.sharedIPs.isEmpty { codes.append(.shared) }
         if !r.staleSites.isEmpty || (!review.issues.isEmpty && r.gateways.isEmpty) { codes.append(.gateway) }
+        if !r.staleSources.isEmpty { codes.append(.sourceIP) }
         if !r.partial.isEmpty { codes.append(.partial) }
-        let unresolved = Set(review.issues.keys).subtracting(r.dnsFailures).subtracting(r.staleSites).subtracting(r.partial)
+        let unresolved = Set(review.issues.keys).subtracting(r.dnsFailures).subtracting(r.staleSites).subtracting(r.staleSources).subtracting(r.partial)
         if !unresolved.isEmpty && !r.gateways.isEmpty { codes.append(.lost) }
         return codes
     }

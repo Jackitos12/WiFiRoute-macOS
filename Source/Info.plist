@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.2.1</string>
+	<string>2.2.2</string>
 	<key>CFBundleVersion</key>
-	<string>37</string>
+	<string>38</string>
 	<key>NSLocationUsageDescription</key>
 	<string>Имя текущей сети Wi-Fi нужно для выбора правила восстановления. Wi-Fi network name is used for your recovery rule.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

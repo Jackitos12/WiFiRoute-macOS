@@ -116,9 +116,18 @@ struct Table {
 }
 struct Lookup {
     let fields: [String: String]
+    private(set) var sourceIPv4: String?
+
+    // A static host route can keep the old IFA after DHCP renews on the same gateway.
+    // Only interpret a numeric final IFA in the kernel's verbose reply.
     init(_ raw: String) {
         var result = [String: String]()
+        var nextIsAddressList = false
         for line in raw.split(separator: "\n") {
+            if nextIsAddressList, let last = line.split(whereSeparator: \.isWhitespace).last,
+               family(String(last)) == "inet" { sourceIPv4 = String(last) }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            nextIsAddressList = trimmed.hasPrefix("sockaddrs: <DST,") && trimmed.hasSuffix(",IFA>")
             let pair = line.split(separator: ":", maxSplits: 1)
             if pair.count == 2 {
                 result[pair[0].trimmingCharacters(in: .whitespaces)] = pair[1].trimmingCharacters(
@@ -127,6 +136,24 @@ struct Lookup {
         }
         fields = result
     }
+    static func assignedIPv4(on dev: String) -> Set<String>? {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0, let first else { return nil }
+        defer { freeifaddrs(first) }
+        var addresses = Set<String>()
+        var node: UnsafeMutablePointer<ifaddrs>? = first
+        while let item = node?.pointee {
+            node = item.ifa_next
+            guard String(cString: item.ifa_name) == dev, let address = item.ifa_addr,
+                  address.pointee.sa_family == AF_INET else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+            addresses.insert(String(cString: host))
+        }
+        return addresses
+    }
+
     func direct(_ dev: String) -> Bool {
         let flags = fields["flags"] ?? ""
         return fields["interface"] == dev && flags.contains("UP") && !flags.contains("REJECT")
@@ -321,6 +348,8 @@ struct Report {
     }
 
     var staleSites = Set<String>()
+    var staleSources = Set<String>()
+    var interfaceIPv4: Set<String>?
     var repairs = Set<Repair>()
     var gateways = [String: Route]()
     var confirmedIPs = Set<String>()
@@ -408,17 +437,21 @@ func inspect(_ names: [String], _ owned: Set<Route>, others: [String] = [],
     }
     let t = Table(raw, dev)
     return evaluate(names, owned, others: others, known: known, table: t, dev: dev,
-                    summary: .read(dev, !t.defaults.isEmpty), resolver: resolve) { f, ip in
-        Lookup((try? run("/sbin/route", ["-n", "get", "-" + f, ip])) ?? "")
+                    summary: .read(dev, !t.defaults.isEmpty), interfaceIPv4: Lookup.assignedIPv4(on: dev),
+                    resolver: resolve) { f, ip in
+        let flags = f == "inet" ? "-nv" : "-n"
+        return Lookup((try? run("/sbin/route", [flags, "get", "-" + f, ip])) ?? "")
     }
 }
 
 // Keep the same decision logic for live inspections and synthetic network transitions.
 func evaluate(_ names: [String], _ owned: Set<Route>, others: [String], known: [String: Set<String>],
-              table t: Table, dev: String, summary: NetworkSummary, resolver: (String) throws -> [String],
+              table t: Table, dev: String, summary: NetworkSummary, interfaceIPv4: Set<String>? = nil,
+              resolver: (String) throws -> [String],
               lookup: (String, String) -> Lookup) -> Report {
     var a = Report()
     a.gateways = t.defaults
+    a.interfaceIPv4 = interfaceIPv4
     a.existing = owned.intersection(t.hosts)
     a.lines = [
         "Wi-Fi · \(dev)    IPv4 · \(t.defaults["inet"]?.gw ?? "нет шлюза")    IPv6 · \(t.defaults["inet6"]?.gw ?? "нет шлюза")"
@@ -475,6 +508,15 @@ func evaluate(_ names: [String], _ owned: Set<Route>, others: [String], known: [
                     && path.fields["flags"]?.contains("GATEWAY") == true
                 if stale { a.staleSites.insert(name) }
                 var state = iface.map { "через " + $0 } ?? "маршрут не определён"
+                if direct && !stale && f == "inet", t.hosts.contains(r),
+                   let source = path.sourceIPv4, let interfaceIPv4, !interfaceIPv4.contains(source) {
+                    // Preserve ownership and both action scopes. A failed source check
+                    // does not authorize replacing, adopting or removing this route.
+                    a.staleSources.insert(name)
+                    if selected && managed == r { a.wanted.insert(r) }
+                    a.lines.append("\(name)   \(ip) · прежний IP Wi-Fi · \(source) → \(interfaceIPv4.sorted().joined(separator: ", "))")
+                    continue
+                }
                 if direct && !stale && g != nil {
                     active += 1
                     if managed != nil || t.hosts.contains(r) {
@@ -511,6 +553,10 @@ func evaluate(_ names: [String], _ owned: Set<Route>, others: [String], known: [
                     }
                 }
                 a.lines.append("\(name)   \(ip)   ·   \(state)")
+            }
+            if a.staleSources.contains(name) {
+                a.status[name] = "У маршрута прежний IP Wi-Fi"
+                continue
             }
             if a.staleSites.contains(name) {
                 a.status[name] = "Устаревший шлюз"
@@ -631,7 +677,7 @@ struct BypassStatus {
         } else if !ready {
             state = .unknown
         } else if report.failed || !report.repairs.isEmpty || !report.sharedIPs.isEmpty
-                    || !report.staleSites.isDisjoint(with: selected) {
+                    || !report.staleSites.isDisjoint(with: selected) || !report.staleSources.isDisjoint(with: selected) {
             state = .review
         } else if activeCount == 0 {
             state = report.selectedRoutes.isEmpty ? .off : .review

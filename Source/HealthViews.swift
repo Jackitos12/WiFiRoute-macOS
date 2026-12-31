@@ -5,7 +5,10 @@ struct SiteHealthBadge: View {
     let name: String
 
     var body: some View {
-        if let sample = monitor.samples[name] {
+        if monitor.checking.contains(name) || monitor.retrying.contains(name) {
+            Text(monitor.checking.contains(name) ? bi("Проверка…", "Checking…") : bi("Повтор…", "Retrying…"))
+                .font(.caption).foregroundStyle(.secondary).fixedSize()
+        } else if let sample = monitor.samples[name] {
             let result = sample.result
             let color: Color = sample.isWarning ? .orange : result.code == nil ? .secondary : .red
             HStack(spacing: 3) {
@@ -34,7 +37,7 @@ struct SiteHealthMenu: View {
 
     var body: some View {
         Menu(bi("Автопроверка сайта", "Automatic site check")) {
-            if let sample = monitor.samples[name] {
+            if !monitor.checking.contains(name), let sample = monitor.samples[name] {
                 Text("№\(sample.target.number) · " + sample.detail)
             }
             ForEach(HealthService.allCases, id: \.self) { service in
@@ -77,6 +80,8 @@ struct SiteHealthSettings: View {
                     if monitor.running {
                         ProgressView().controlSize(.small)
                         Text(bi("Проверяем…", "Checking…"))
+                    } else if !monitor.retrying.isEmpty {
+                        Text(bi("Ожидают повтора · ", "Pending retry · ") + String(monitor.retrying.count))
                     } else {
                         Text(bi("Проверено сайтов · ", "Sites checked · ") + String(monitor.samples.count))
                     }

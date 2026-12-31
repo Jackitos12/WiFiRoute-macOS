@@ -186,18 +186,40 @@ private extension Action {
         (try? JSONDecoder().decode([String: Set<String>].self, from: prefs.data(forKey: bootKey + "-sites") ?? Data())) ?? [:]
     private let monitor = NWPathMonitor()
     private var pending = false
+    private var lastPath: NWPath?
+    private lazy var wake = WakeRefresh(health: health) { [weak self] in self?.refresh() }
+    @Published private(set) var waitingForNetwork = false
+
+    private func transition(_ path: NWPath, woke: Bool = false) {
+        guard woke || (!wake.sleeping && path != lastPath) else { return }
+        lastPath = path
+        let online = path.status == .satisfied
+        if woke { wake.wake(online: online) } else { wake.networkChanged(online: online) }
+        waitingForNetwork = !online
+        report = Report()
+        review = RouteReview()
+        checkedAt = nil
+    }
+
     init() {
         record([])
         saveWatch(RouteWatch(saved: prefs.data(forKey: watchKey), names: Set(names),
                              owned: owned, known: routeSites, boot: bootKey))
-        monitor.pathUpdateHandler = { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refresh() }
+        monitor.pathUpdateHandler = { [weak self] path in
+            MainActor.assumeIsolated { self?.transition(path) }
         }
-        monitor.start(queue: DispatchQueue(label: "WiFiRoute.path"))
-        // Keep the network state current even with no open windows.
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.refresh() }
+        monitor.start(queue: .main)
+        // Workspace power notifications arrive on the main thread. Invalidate
+        // before sleep, not on a later run loop tick after waking.
+        let center = NSWorkspace.shared.notificationCenter
+        center.publisher(for: NSWorkspace.willSleepNotification)
+            .sink { [weak self] _ in self?.wake.sleep() }
+            .store(in: &observers)
+        center.publisher(for: NSWorkspace.didWakeNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.transition(self.monitor.currentPath, woke: true)
+            }
             .store(in: &observers)
         scheduleCheck()
     }
@@ -219,15 +241,17 @@ private extension Action {
             if action == .check { pending = true }
             return
         }
-        if action != .check { health.cancel() }
-        busy = action != .check
-        checking = action == .check
         if prefs.stringArray(forKey: "names") != names { prefs.set(names, forKey: "names") }
         if Set(prefs.stringArray(forKey: "selected") ?? []) != selected
             || prefs.object(forKey: "selected") == nil
         {
             prefs.set(names.filter(selected.contains), forKey: "selected")
         }
+        guard wake.canCheck else { return }
+        let ticket = wake.generation
+        if action == .check { pending = false } else { health.cancel() }
+        busy = action != .check
+        checking = action == .check
         let preview = report
         let baseline = watch
         let savedSites = routeSites
@@ -341,24 +365,27 @@ private extension Action {
                 }
             }
             DispatchQueue.main.async { [current, info, errorText, associations, nextWatch, failures] in
+                // A route scan that crossed sleep or a path transition cannot
+                // overwrite newer state, ownership, history, or the health cache.
+                self.checking = false
+                self.busy = false
+                if action == .check && (!self.wake.accepts(ticket) || self.pending) {
+                    self.pending = false
+                    if self.wake.canCheck { self.refresh() }
+                    return
+                }
+                let preserve = action == .check && self.wake.keepLedger(previous: old, report: info)
                 let support = SupportLog.shared
                 support.prune()
                 for fault in failures { support.record(fault) }
                 if action != .check { self.saveWatch(nextWatch) }
-                if self.routeSites != associations, let data = try? JSONEncoder().encode(associations) {
+                if !preserve, self.routeSites != associations, let data = try? JSONEncoder().encode(associations) {
                     self.routeSites = associations
                     prefs.set(data, forKey: bootKey + "-sites")
                 }
-                if self.owned != current, let encoded = try? JSONEncoder().encode(current) {
+                if !preserve, self.owned != current, let encoded = try? JSONEncoder().encode(current) {
                     self.owned = current
                     prefs.set(encoded, forKey: bootKey)
-                }
-                self.checking = false
-                self.busy = false
-                if self.pending && action == .check {
-                    self.pending = false
-                    self.update()
-                    return
                 }
                 if (self.recovery.pauseUntil ?? .distantFuture) <= Date() {
                     self.recovery.pauseUntil = nil
@@ -409,11 +436,12 @@ private extension Action {
                 }
                 self.lastCheckError = action == .check ? errorText : ""
                 self.checkedAt = Date()
-                if !self.pending {
+                if !self.pending && self.wake.accepts(ticket) && self.wake.canProbe {
                     let paused: Set<String> = (self.recovery.pauseUntil ?? .distantPast) > Date() ? self.recovery.paused : []
                     self.health.update(names: self.names, report: info, paused: paused)
                 }
-                if action == .check && errorText.isEmpty && !self.pending { self.tryRecovery() }
+                if action == .check && errorText.isEmpty && !self.pending && self.wake.canProbe
+                    && !self.wake.stabilizing && !preserve { self.tryRecovery() }
                 if self.pending {
                     self.pending = false
                     self.update()
@@ -617,7 +645,10 @@ private struct RouteControl: View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             Text(bi("Проверьте маршруты · \(count)", "Review routes · \(count)")).font(.headline)
-            Text(plan == nil
+            Text(!m.report.staleSources.isEmpty && plan == nil
+                 ? bi("Для затронутых сайтов верните обычный маршрут, затем снова примените обход через Wi-Fi.",
+                      "For affected sites, restore the normal route, then apply the Wi-Fi bypass again.")
+                 : plan == nil
                  ? (m.selected.isDisjoint(with: m.review.issues.keys)
                     ? bi("Отметьте нужные сайты для восстановления.", "Select sites to restore.") : bi("Смотрите причины рядом с сайтами.", "See the issues next to each site."))
                  : bi("Восстановление затронет только отмеченные сайты с проблемами.", "Only selected sites with issues will be restored."))
@@ -646,6 +677,13 @@ private struct RouteControl: View {
 
 struct Panel: View {
     @ObservedObject var m: Model
+    @ObservedObject private var health: HealthMonitor
+
+    init(m: Model) {
+        self.m = m
+        health = m.health
+    }
+
     @State var entry = ""
     @AppStorage("ui.compact") private var compact = false
     @AppStorage("ui.showNetwork") private var showNetwork = true
@@ -751,11 +789,15 @@ struct Panel: View {
     }
 
     func row(_ n: String) -> some View {
-        let state = m.report.status[n] ?? bi("Проверка…", "Checking…")
         let issue = m.review.issues[n]
-        let stale = m.report.staleSites.contains(n)
+        let stale = m.report.staleSites.contains(n) || m.report.staleSources.contains(n)
         let partial = m.report.partial.contains(n)
-        let ok = m.report.exceptions.contains(n) && !partial && issue == nil
+        let routed = !m.waitingForNetwork && m.report.exceptions.contains(n) && !partial && issue == nil
+        let pendingResponse = routed && health.awaitingResponse(n)
+        let ok = routed && !pendingResponse
+        let state = m.waitingForNetwork ? bi("Ожидание сети", "Waiting for network")
+            : pendingResponse ? bi("Маршрут через Wi-Fi", "Wi-Fi route")
+            : m.report.status[n] ?? bi("Проверка…", "Checking…")
         return HStack(spacing: 12) {
             Toggle(
                 n,
@@ -771,7 +813,7 @@ struct Panel: View {
             Image(
                 systemName: stale || issue != nil
                     ? "exclamationmark.triangle.fill"
-                    : ok ? "checkmark.circle.fill" : partial ? "circle.lefthalf.filled" : "circle"
+                    : pendingResponse ? "wifi" : ok ? "checkmark.circle.fill" : partial ? "circle.lefthalf.filled" : "circle"
             )
             .foregroundStyle(
                 stale
@@ -815,7 +857,7 @@ struct Panel: View {
         let s = r.summary
         let count = r.exceptions.count
         let part = r.exceptions.intersection(r.partial).count
-        let totals = part > 0 ? bi("\(count) · частично \(part)", "\(count) · partial \(part)") : bi("\(count) из \(m.names.count)", "\(count) of \(m.names.count)")
+        let totals = m.waitingForNetwork ? bi("Ожидание сети", "Waiting for network") : part > 0 ? bi("\(count) · частично \(part)", "\(count) · partial \(part)") : bi("\(count) из \(m.names.count)", "\(count) of \(m.names.count)")
         return HStack(spacing: 14) {
             indicator("VPN", "lock.shield", s.vpn, s.vpn == "Подключён" ? .green : .orange)
             Divider()
@@ -832,7 +874,7 @@ struct Panel: View {
             Divider()
             indicator(
                 bi("Исключения", "Exceptions"), "point.3.connected.trianglepath.dotted", s.ready ? totals : bi("Нет данных", "No data"),
-                !r.staleSites.isEmpty ? .red : part > 0 ? .orange : count > 0 ? .green : .secondary
+                m.waitingForNetwork ? .secondary : !r.staleSites.isEmpty || !r.staleSources.isEmpty ? .red : part > 0 ? .orange : count > 0 ? .green : .secondary
             )
             .help(bi("Сайты с отдельным маршрутом через Wi-Fi. Частичные включены в общее число.", "Sites with a Wi-Fi route, including partial exceptions."))
             }

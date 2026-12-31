@@ -87,9 +87,9 @@ import Security
     print("OK · HTTPS, коды сервера, SMTP TLS, сертификаты, пауза и фильтр адресов")
 
     let log = SupportLog(defaults: memory)
-    let checks = HealthMonitor(defaults: memory, log: log, defaultMinutes: 0) { target in
+    let checks = HealthMonitor(defaults: memory, log: log, defaultMinutes: 0, probe: { target in
         target.service == .smtp ? .certificate(-9808) : .http(400)
-    }
+    })
     func settle(_ monitor: HealthMonitor) async throws {
         for _ in 0..<200 where monitor.running { try await Task.sleep(nanoseconds: 5_000_000) }
         precondition(!monitor.running)
@@ -123,17 +123,17 @@ import Security
     checks.setService(.off, for: two)
     checks.update(names: names, report: report, paused: [])
     precondition(checks.samples[two] == nil)
-    let next = HealthMonitor(defaults: memory, log: log, defaultMinutes: 0) { _ in .http(200) }
+    let next = HealthMonitor(defaults: memory, log: log, defaultMinutes: 0, probe: { _ in .http(200) })
     precondition(next.minutes == 15 && next.options[two] == .off)
     log.clear()
     next.update(names: names, report: report, paused: [])
     next.interval(0)
     try await Task.sleep(nanoseconds: 25_000_000)
     precondition(next.samples.isEmpty && log.entries.isEmpty)
-    let cancelled = HealthMonitor(defaults: memory, log: log, defaultMinutes: 15) { _ in
+    let cancelled = HealthMonitor(defaults: memory, log: log, defaultMinutes: 15, probe: { _ in
         try? await Task.sleep(nanoseconds: 20_000_000)
         return .timeout
-    }
+    })
     cancelled.interval(5)
     cancelled.update(names: names, report: report, paused: [])
     await Task.yield()
