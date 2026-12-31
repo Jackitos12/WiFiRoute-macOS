@@ -57,6 +57,7 @@ import Security
 
     let targets = HealthTarget.list(names, report: report, options: [:])
     await testGETFallback(targets[0], report: report)
+    await testTLSOnly(targets[0], report: report, memory: memory)
     precondition(targets.map(\.name) == names && targets.map(\.service) == [.https, .https, .smtp])
     precondition(HealthTarget.list(names, report: report, options: [one:.off], paused:[mail]).map(\.name) == [two])
     precondition(HealthTarget.list(names, report: fixture([],owned: []), options: [:]).isEmpty)
@@ -181,9 +182,9 @@ private func testGETFallback(_ site: HealthTarget, report: Report) async {
             precondition(same == target && (deadline == nil || deadline == end))
             deadline = end
             methods.append(method)
-            return method == .head ? first : second!
+            return method == .get ? second! : first
         }
-        precondition(methods == (second == nil ? [.head] : [.head, .get]))
+        precondition(methods == (service == .smtp ? [.greeting] : second == nil ? [.head] : [.head, .get]))
         precondition(result == (second ?? first))
         if result == .http(200) {
             let sample = HealthSample(target: target, result: result, date: Date())
@@ -208,4 +209,44 @@ private func testGETFallback(_ site: HealthTarget, report: Report) async {
     }.value
     precondition(cancelled == .invalid)
     print("OK · HEAD → GET один раз, общий срок и IP, отмена, ошибки TLS и итоговый статус")
+}
+
+@MainActor private func testTLSOnly(_ site: HealthTarget, report: Report, memory: UserDefaults) async {
+    for name in ["api.region.example.org", "dw1.example.org", "dw2.example.org"] {
+        precondition(HealthService.automatic(name, options: [:]) == .serviceHTTPS)
+        precondition(HealthService.suggested(name) == .serviceHTTPS)
+        for choice in HealthService.allCases {
+            precondition(HealthService.automatic(name, options: [name: choice]) == choice)
+        }
+    }
+    precondition(HealthService.automatic("api.other.example.org", options: [:]) == .serviceHTTPS)
+    precondition(HealthService.automatic("dw3.example.org", options: [:]) == .serviceHTTPS)
+    let target = HealthTarget(name: site.name, number: site.number, service: .tlsOnly, route: site.route)
+    for expected in [HealthResult.tlsReady, .certificate(-9808), .tls(-9800), .timeout, .connection(61)] {
+        var calls = 0
+        let result = await HealthProbe.check(target) { same, method, _ in
+            precondition(same == target && method == .handshake)
+            calls += 1
+            return expected
+        }
+        let sample = HealthSample(target: target, result: result, date: Date())
+        let fault = result.fault(target: target, report: report, elapsed: 12)
+        precondition(calls == 1 && result == expected && !sample.isWarning)
+        if expected == .tlsReady {
+            precondition(result.title == "TLS ✓" && fault == nil && !sample.needsRecheck)
+            precondition(!sample.due(at: sample.date.addingTimeInterval(61), minutes: 15))
+        } else {
+            precondition(fault?.level == .error && sample.needsRecheck)
+        }
+    }
+    let log = SupportLog(defaults: memory)
+    let monitor = HealthMonitor(defaults: memory, log: log, defaultMinutes: 15)
+    monitor.setService(.tlsOnly, for: site.name)
+    let restored = HealthMonitor(defaults: memory, log: log, defaultMinutes: 15)
+    let names = [site.name]
+    precondition(HealthTarget.list(names, report: report, options: restored.options) == [target])
+    precondition(HealthTarget.list(names, report: report, options: restored.options, paused: [site.name]).isEmpty)
+    restored.setService(nil, for: site.name)
+    precondition(HealthTarget.list(names, report: report, options: restored.options) == [site])
+    print("OK · TLS без HTTP, режимы адресов, приоритет выбора, пауза, журнал и ошибки соединения")
 }

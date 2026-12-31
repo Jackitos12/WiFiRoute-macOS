@@ -22,7 +22,11 @@ struct SiteHealthBadge: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize()
         } else if let sample = monitor.samples[name] {
             let result = sample.result
-            let color: Color = sample.isWarning ? .orange : result.code == nil ? .secondary : .red
+            let color: Color = {
+                if result == .tlsReady { return .green }
+                if sample.isWarning { return .orange }
+                return result.code == nil ? .secondary : .red
+            }()
             HStack(spacing: 3) {
                 if sample.isWarning {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -57,7 +61,7 @@ struct SiteHealthMenu: View {
                     monitor.setService(service, for: name)
                     refresh()
                 } label: {
-                    if (monitor.options[name] ?? .suggested(name)) == service {
+                    if HealthService.automatic(name, options: monitor.options) == service {
                         Label(service.label, systemImage: "checkmark")
                     } else { Text(service.label) }
                 }
@@ -84,8 +88,8 @@ struct SiteHealthSettings: View {
             Text(bi("Для активных исключений Wi-Fi проверяем сертификат и ответ сервера. Сайт видит ваш IP. Без входа, cookies и переходов по ссылкам. Для адресов с меткой smtp проверяем SMTP по TLS. Режим для сайта меняется правой кнопкой мыши.",
                     "Checks the certificate and server response for active Wi-Fi exceptions. Servers see your IP. No sign-in, cookies or redirects. Names with an smtp label use SMTP over TLS. Right-click a site to change its mode."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text(bi("Для служебных HTTPS-адресов ответы 400 и 401 отмечаются как предупреждения. Выберите тип адреса в меню «Автопроверка сайта».",
-                    "HTTP 400 and 401 are warnings for service HTTPS addresses. Choose the address type in Automatic site check."))
+            Text(bi("Для служебного HTTPS коды 400 и 401 считаются предупреждениями. В меню «Автопроверка сайта» можно выбрать «Только соединение и сертификат». TLS ✓ означает, что защищённое соединение установлено. Ответ HTTP не проверяется.",
+                    "Service HTTPS treats 400 and 401 as warnings. Select Connection and certificate only in Automatic site check for TLS without HTTP. TLS ✓ confirms a secure connection."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if monitor.minutes > 0 {
                 Text(bi("Сайты с ошибкой проверяются раз в минуту до восстановления. Для остальных сайтов, включая предупреждения, действует выбранный интервал.",

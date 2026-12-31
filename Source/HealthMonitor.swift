@@ -4,7 +4,13 @@ import Network
 import Security
 
 enum HealthService: String, Codable, CaseIterable {
-    case https, serviceHTTPS, smtp, off
+    case https, serviceHTTPS, tlsOnly, smtp, off
+
+    // Keep the explicit HTTPS diagnostic separate from the automatic probe.
+    static func automatic(_ name: String, options: [String: Self]) -> Self {
+        if let choice = options[name] { return choice }
+        return suggested(name)
+    }
 
     static func suggested(_ name: String) -> Self {
         let labels = name.lowercased().split(separator: ".")
@@ -29,6 +35,7 @@ enum HealthService: String, Codable, CaseIterable {
         switch self {
         case .https: return "HTTPS · 443"
         case .serviceHTTPS: return bi("Служебный HTTPS · 443", "Service HTTPS · 443")
+        case .tlsOnly: return bi("Только соединение и сертификат · 443", "Connection and certificate only · 443")
         case .smtp: return "SMTP TLS · 465"
         case .off: return bi("Не проверять", "Skip")
         }
@@ -52,7 +59,7 @@ struct HealthTarget: Equatable {
             for name in sites { addresses[name, default: []].insert(ip) }
         }
         return names.enumerated().compactMap { index, name in
-            let service = options[name] ?? .suggested(name)
+            let service = HealthService.automatic(name, options: options)
             guard service != .off, !paused.contains(name), valid(name), family(name) == nil,
                   ![".local", ".localhost", ".internal", ".home.arpa"].contains(where: name.hasSuffix),
                   r.exceptions.contains(name), !r.dnsFailures.contains(name),
@@ -77,11 +84,12 @@ struct HealthTarget: Equatable {
 }
 
 enum HealthResult: Equatable {
-    case http(Int), smtp, certificate(Int), tls(Int), timeout, connection(Int), invalid
+    case http(Int), smtp, tlsReady, certificate(Int), tls(Int), timeout, connection(Int), invalid
 
     var title: String {
         switch self {
         case .http(let n): return (200...299).contains(n) ? "HTTPS ✓" : "HTTP \(n)"
+        case .tlsReady: return "TLS ✓"
         case .smtp: return "SMTP TLS ✓"
         case .certificate(let value):
             switch Int32(exactly: value) {
@@ -111,7 +119,7 @@ enum HealthResult: Equatable {
     var code: SupportCode? {
         switch self {
         case .http(let n): return n >= 400 ? .http : nil
-        case .smtp: return nil
+        case .smtp, .tlsReady: return nil
         case .certificate: return .certificate
         case .tls: return .tls
         case .timeout: return .timeout
@@ -123,6 +131,7 @@ enum HealthResult: Equatable {
     var detail: String {
         switch self {
         case .http(let n): return "HTTP \(n) · " + displayText(WebCheck.description(n))
+        case .tlsReady: return bi("Сертификат действителен, HTTP не проверялся", "Certificate valid, HTTP not checked")
         case .smtp: return bi("SMTP ответил по TLS", "SMTP replied over TLS")
         case .certificate: return title
         default: return code?.title ?? title
@@ -172,7 +181,7 @@ enum HealthResult: Equatable {
 }
 
 enum HealthProbe {
-    enum Method: String { case head = "HEAD", get = "GET" }
+    enum Method: String { case head = "HEAD", get = "GET", handshake, greeting }
 
     static func run(_ target: HealthTarget) async -> HealthResult {
         await check(target, send: HealthConnection.request)
@@ -183,6 +192,12 @@ enum HealthProbe {
                       send: (HealthTarget, Method, DispatchTime) async -> HealthResult) async -> HealthResult {
         guard !Task.isCancelled else { return .invalid }
         let end = DispatchTime.now() + 10
+        switch target.service {
+        case .off: return .invalid
+        case .tlsOnly: return await send(target, .handshake, end)
+        case .smtp: return await send(target, .greeting, end)
+        case .https, .serviceHTTPS: break
+        }
         let first = await send(target, .head, end)
         guard target.service == .https, case .http(let status) = first,
               (400...599).contains(status), status != 429, status != 503 else { return first }
@@ -248,9 +263,13 @@ private final class HealthConnection: @unchecked Sendable {
             guard let self, self.completion != nil else { return }
             switch state {
             case .ready:
-                if target.service == .smtp {
+                switch method {
+                case .handshake:
+                    // NWConnection reached ready with the system TLS policy and the original hostname.
+                    self.finish(.tlsReady)
+                case .greeting:
                     self.readLine(.smtp)
-                } else {
+                case .head, .get:
                     let request = "\(method.rawValue) / HTTP/1.1\r\nHost: \(target.name)\r\nConnection: close\r\n\r\n"
                     self.socket?.send(content: Data(request.utf8), completion: .contentProcessed { [weak self] error in
                         if let error { self?.finish(.failure(error)) } else { self?.readLine(.https) }
