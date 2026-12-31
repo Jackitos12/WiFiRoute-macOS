@@ -56,6 +56,7 @@ import Security
     print("OK · общий IP, миграция контроля, перезапуск, внешние маршруты и границы выбора")
 
     let targets = HealthTarget.list(names, report: report, options: [:])
+    await testGETFallback(targets[0], report: report)
     precondition(targets.map(\.name) == names && targets.map(\.service) == [.https, .https, .smtp])
     precondition(HealthTarget.list(names, report: report, options: [one:.off], paused:[mail]).map(\.name) == [two])
     precondition(HealthTarget.list(names, report: fixture([],owned: []), options: [:]).isEmpty)
@@ -169,4 +170,42 @@ import Security
     try await Task.sleep(nanoseconds: 50_000_000)
     precondition(cancelled.samples.isEmpty && log.entries.isEmpty)
     print("OK · интервал, отмена, независимые ошибки двух доменов и конфиденциальность отчёта")
+}
+
+private func testGETFallback(_ site: HealthTarget, report: Report) async {
+    func check(_ first: HealthResult, then second: HealthResult? = nil, service: HealthService = .https) async {
+        let target = HealthTarget(name: site.name, number: site.number, service: service, route: site.route)
+        var methods = [HealthProbe.Method]()
+        var deadline: DispatchTime?
+        let result = await HealthProbe.check(target) { same, method, end in
+            precondition(same == target && (deadline == nil || deadline == end))
+            deadline = end
+            methods.append(method)
+            return method == .head ? first : second!
+        }
+        precondition(methods == (second == nil ? [.head] : [.head, .get]))
+        precondition(result == (second ?? first))
+        if result == .http(200) {
+            let sample = HealthSample(target: target, result: result, date: Date())
+            precondition(!sample.needsRecheck && sample.result.title == "HTTPS ✓")
+            precondition(result.fault(target: target, report: report, elapsed: 10) == nil)
+        }
+    }
+    for code in [400, 401, 403, 404, 405, 500, 501] { await check(.http(code), then: .http(200)) }
+    for failure in [HealthResult.http(401), .http(503), .certificate(-9808), .timeout, .invalid] {
+        await check(.http(401), then: failure)
+    }
+    for single in [HealthResult.http(200), .http(302), .http(429), .http(503), .tls(-9800),
+                   .certificate(-9808), .connection(54), .timeout, .invalid] { await check(single) }
+    for code in [400, 401, 405] { await check(.http(code), service: .serviceHTTPS) }
+    await check(.smtp, service: .smtp)
+    let cancelled = await Task {
+        await HealthProbe.check(site) { _, method, _ in
+            precondition(method == .head)
+            withUnsafeCurrentTask { $0?.cancel() }
+            return .http(401)
+        }
+    }.value
+    precondition(cancelled == .invalid)
+    print("OK · HEAD → GET один раз, общий срок и IP, отмена, ошибки TLS и итоговый статус")
 }

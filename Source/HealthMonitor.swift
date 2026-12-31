@@ -171,6 +171,27 @@ enum HealthResult: Equatable {
     }
 }
 
+enum HealthProbe {
+    enum Method: String { case head = "HEAD", get = "GET" }
+
+    static func run(_ target: HealthTarget) async -> HealthResult {
+        await check(target, send: HealthConnection.request)
+    }
+
+    // One deadline, one validated Wi-Fi target. Publish only the final result.
+    static func check(_ target: HealthTarget,
+                      send: (HealthTarget, Method, DispatchTime) async -> HealthResult) async -> HealthResult {
+        guard !Task.isCancelled else { return .invalid }
+        let end = DispatchTime.now() + 10
+        let first = await send(target, .head, end)
+        guard target.service == .https, case .http(let status) = first,
+              (400...599).contains(status), status != 429, status != 503 else { return first }
+        guard !Task.isCancelled else { return .invalid }
+        guard DispatchTime.now() < end else { return .timeout }
+        return await send(target, .get, end)
+    }
+}
+
 // Only this serial queue accesses the connection, continuation and timeout.
 // Trust evaluation stays with macOS. The original DNS name is the TLS identity.
 private final class HealthConnection: @unchecked Sendable {
@@ -181,13 +202,13 @@ private final class HealthConnection: @unchecked Sendable {
     private var interrupted = false
     private var buffer = Data()
 
-    static func run(_ target: HealthTarget) async -> HealthResult {
+    static func request(_ target: HealthTarget, method: HealthProbe.Method, end: DispatchTime) async -> HealthResult {
         let probe = HealthConnection()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { reply in
                 probe.queue.async {
                     probe.completion = reply
-                    if probe.interrupted { probe.finish(.invalid) } else { probe.start(target) }
+                    if probe.interrupted { probe.finish(.invalid) } else { probe.start(target, method: method, end: end) }
                 }
             }
         } onCancel: {
@@ -209,7 +230,8 @@ private final class HealthConnection: @unchecked Sendable {
         reply.resume(returning: result)
     }
 
-    private func start(_ target: HealthTarget) {
+    private func start(_ target: HealthTarget, method: HealthProbe.Method, end: DispatchTime) {
+        guard DispatchTime.now() < end else { finish(.timeout); return }
         guard target.service != .off, valid(target.name), family(target.name) == nil,
               RecoveryRequest.publicAddress(target.route.ip) else { finish(.invalid); return }
         let tls = NWProtocolTLS.Options()
@@ -221,7 +243,7 @@ private final class HealthConnection: @unchecked Sendable {
         socket = connection
         let timer = DispatchWorkItem { [weak self] in self?.finish(.timeout) }
         deadline = timer
-        queue.asyncAfter(deadline: .now() + 10, execute: timer)
+        queue.asyncAfter(deadline: end, execute: timer)
         connection.stateUpdateHandler = { [weak self] state in
             guard let self, self.completion != nil else { return }
             switch state {
@@ -229,7 +251,7 @@ private final class HealthConnection: @unchecked Sendable {
                 if target.service == .smtp {
                     self.readLine(.smtp)
                 } else {
-                    let request = "HEAD / HTTP/1.1\r\nHost: \(target.name)\r\nConnection: close\r\n\r\n"
+                    let request = "\(method.rawValue) / HTTP/1.1\r\nHost: \(target.name)\r\nConnection: close\r\n\r\n"
                     self.socket?.send(content: Data(request.utf8), completion: .contentProcessed { [weak self] error in
                         if let error { self?.finish(.failure(error)) } else { self?.readLine(.https) }
                     })
@@ -322,7 +344,7 @@ struct HealthSample {
     init(defaults: UserDefaults, log: SupportLog, defaultMinutes: Int,
          clock: @escaping @MainActor () -> Date = Date.init,
          delay: @escaping WakeRefresh.Delay = { try await Task.sleep(for: .seconds($0)) },
-         probe: @escaping Probe = HealthConnection.run) {
+         probe: @escaping Probe = HealthProbe.run) {
         self.clock = clock
         self.delay = delay
         self.defaults = defaults
